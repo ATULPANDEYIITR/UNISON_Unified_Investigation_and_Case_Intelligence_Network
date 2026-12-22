@@ -110,7 +110,7 @@ class CaseStoreTests(unittest.TestCase):
         self.store.add_custody_entry(evidence["id"], "transferred", "custodian")
         result = self.store.verify_chains()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["audit"]["entries"], 2)
+        self.assertEqual(result["audit"]["entries"], 3)
         self.assertEqual(result["custody"]["entries"], 2)
         self.assertEqual(result["custody"]["evidence_chains"], 1)
 
