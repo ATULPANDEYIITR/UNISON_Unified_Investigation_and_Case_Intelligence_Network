@@ -18,9 +18,9 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Add automated unit and CLI tests.
 - [x] Add CI for Python linting, tests, compilation, and C++ build checks.
 - [x] Document architecture, configuration, safe use, limitations, and troubleshooting.
-- [ ] Confirm the remote CI workflow passes after publishing changes.
-- [ ] Perform a fresh remote clone and installation check.
-- [ ] Create a release tag after remote verification.
+- [x] Confirm the latest remote CI workflow passes after publishing changes.
+- [ ] Perform a separate manual clone and README-only installation check. GitHub Actions performed a clean checkout and passed install/build/test; a direct container clone is blocked by DNS resolution for github.com.
+- [ ] Create backup and release tags. The available GitHub actions do not expose tag or release creation; the starting state is preserved on branch `backup-before-agent`.
 
 ## Prioritized milestones
 
@@ -29,7 +29,7 @@ Provide a local-first application for structuring investigation cases, recording
 3. **Evidence integrity:** add evidence registration, hashing, custody history, and integrity verification.
 4. **Operational interface:** provide the CLI, JSON export, validation, and local data protections.
 5. **Quality gates:** add automated tests, native build checks, and GitHub Actions CI.
-6. **Documentation and release:** publish setup/security guidance, verify CI, then release.
+6. **Documentation and release:** publish setup/security guidance, verify CI, then create release tags when tag-writing capability is available.
 
 ## Decisions and boundaries
 

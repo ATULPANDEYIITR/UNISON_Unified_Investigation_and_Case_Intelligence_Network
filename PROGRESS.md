@@ -34,23 +34,28 @@
 - [x] End-to-end CLI smoke test passed: case creation, evidence registration, SHA-256 verification, and JSON export.
 - [x] `git diff --check` passed in a reconstructed local review repository.
 - [x] Secret-pattern scan passed; no credential patterns were found.
-- [ ] Ruff was not run locally because it is not installed and package-host DNS is unavailable. The CI workflow installs and runs Ruff.
+- [x] Ruff 0.17.8 passed in GitHub Actions on Python 3.11, 3.12, and 3.13. It could not be installed locally because package-host DNS was unavailable.
 
 ## Remote publication
 
 - [x] `docs: add implementation plan and definition of done` - `697cd46275cb1319b60b11eb899969b340f5e2d7`.
 - [x] `feat: add local case and evidence intelligence core` - `a9a09e81168869cbba16f0b33167039cccff20b2`.
 - [x] `fix: preserve in-memory database across sessions` - `95b5d50b832eb36b53715e3924f2fae9a9fc3d81`.
-- [ ] Confirm the latest remote CI workflow passes.
-- [ ] Fresh clone verification is blocked because the container cannot resolve `github.com`; changes were published through the authenticated GitHub connector after local reconstruction and testing.
-- [ ] An annotated backup/release tag could not be created because the exposed GitHub actions do not include tag creation. The `backup-before-agent` branch preserves the original commit.
+- [x] `docs: complete setup security and operations guide` - `0b049f39a28736a5f63143c8b376f6b83d1dc4e6`.
+- [x] `fix: resolve Python lint violations` - `2380284aeb4ae7e32a1df435145e3d89a4002528`.
+- [x] `chore: expose exact Ruff autofix diff for lint remediation` - `c1f8d4c7f0375ecfe28a816818e232ad4f205ea5`. Temporary diagnostic workflow change; the normal lint gate was restored in the following commit.
+- [x] `fix: normalize Python import formatting and restore lint gate` - `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`.
+- [x] Latest GitHub Actions run **51081889074** passed on commit `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`: all three Python matrix jobs and the C++ companion job succeeded. Each Python job passed package installation, Ruff, 12 tests, and compileall. The native job passed CMake configure, build, and both CTest checks.
+- [x] The latest workflow used a clean `actions/checkout` of the pushed commit, then installed and tested the package.
+- [ ] A separate interactive `git clone` and manual README-only verification could not be performed from this container because DNS resolution for `github.com` fails. The clean GitHub Actions checkout and its install/build/test steps succeeded.
+- [ ] An annotated backup/release tag could not be created because the available GitHub write actions do not expose tag or release creation. The `backup-before-agent` branch preserves the original commit.
 
 ## Deployment status
 
-UNISON is a local CLI application with no web server or hosted endpoint. No deployment target or hosting configuration existed, and no external service or paid dependency was introduced.
+UNISON is a local CLI application with no web server or hosted endpoint. No deployment target or hosting configuration existed, and no external service or paid dependency was introduced. There is no live URL.
 
-## Remaining work
+## Remaining work and blockers
 
-1. Inspect the GitHub Actions runs for the latest commit and record their actual results.
-2. Address any CI failure without weakening tests.
-3. Create a release tag if a suitable tag-writing capability becomes available and remote checks pass.
+1. Create the `backup-before-agent` and `v1.0.0` tags when a tag-writing capability is available.
+2. Perform a separate manual clone-and-README verification from a network-enabled environment.
+3. Before real or regulated investigative use, add an approved identity and authorization model, encryption and key management, protected backups, monitoring, independent security review, and legal/records-management approvals.
