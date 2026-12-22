@@ -45,7 +45,8 @@
 - [x] `fix: resolve Python lint violations` - `2380284aeb4ae7e32a1df435145e3d89a4002528`.
 - [x] `chore: expose exact Ruff autofix diff for lint remediation` - `c1f8d4c7f0375ecfe28a816818e232ad4f205ea5`. Temporary diagnostic workflow change; the normal lint gate was restored in the following commit.
 - [x] `fix: normalize Python import formatting and restore lint gate` - `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`.
-- [x] Latest GitHub Actions run **51081889074** passed on commit `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`: all three Python matrix jobs and the C++ companion job succeeded. Each Python job passed package installation, Ruff, 12 tests, and compileall. The native job passed CMake configure, build, and both CTest checks.
+- [x] GitHub Actions run **51081889074** passed the Python source and native checks on commit `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`: all three Python matrix jobs and the C++ companion job succeeded.
+- [x] Final-state documentation commit `7ce68b7f8c77ea93c938715decbf1064d307e843` passed GitHub Actions run **51082154747**. Python 3.11, 3.12, and 3.13 passed package installation, Ruff, all 12 tests, and compileall; C++ passed CMake configure, build, and both CTest checks.
 - [x] The latest workflow used a clean `actions/checkout` of the pushed commit, then installed and tested the package.
 - [ ] A separate interactive `git clone` and manual README-only verification could not be performed from this container because DNS resolution for `github.com` fails. The clean GitHub Actions checkout and its install/build/test steps succeeded.
 - [ ] An annotated backup/release tag could not be created because the available GitHub write actions do not expose tag or release creation. The `backup-before-agent` branch preserves the original commit.
