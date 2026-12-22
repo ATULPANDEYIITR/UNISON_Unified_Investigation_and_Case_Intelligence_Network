@@ -615,13 +615,15 @@ class CaseStore:
             raise ValidationError(f"Custody action must be one of: {', '.join(CUSTODY_ACTIONS)}.")
         actor = validate_text(actor, "Actor", required=True, maximum=120)
         notes = validate_text(notes, "Custody notes", maximum=4000)
-        timestamp, record_id, now = validate_timestamp(occurred_at), _new_id(), utc_now()
+        timestamp, now = validate_timestamp(occurred_at), utc_now()
         with self._session() as connection:
             evidence = connection.execute("SELECT * FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
             if evidence is None:
                 raise NotFoundError(f"Evidence not found: {evidence_id}")
-            self._append_custody(connection, evidence_id=evidence_id, action=action,
-                                  actor=actor, occurred_at=timestamp, notes=notes, recorded_at=now)
+            record_id = self._append_custody(
+                connection, evidence_id=evidence_id, action=action, actor=actor,
+                occurred_at=timestamp, notes=notes, recorded_at=now,
+            )
             self._audit(connection, case_id=evidence["case_id"], actor=actor, action="evidence.custody_recorded",
                         entity_type="evidence", entity_id=evidence_id, details={"custody_entry_id": record_id, "action": action})
             row = connection.execute("SELECT * FROM custody_entries WHERE id = ?", (record_id,)).fetchone()
