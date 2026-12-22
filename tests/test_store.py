@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from unison.store import CaseStore, ValidationError, NotFoundError
+from unison.store import CaseStore, NotFoundError, ValidationError
 
 
 class CaseStoreTests(unittest.TestCase):

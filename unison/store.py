@@ -14,7 +14,7 @@ import sqlite3
 import stat
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ class NotFoundError(UNISONError):
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def validate_timestamp(value: str | None) -> str:
@@ -47,12 +47,12 @@ def validate_timestamp(value: str | None) -> str:
     if not isinstance(value, str) or len(value) > 64:
         raise ValidationError("Timestamp must be an ISO 8601 string with a timezone.")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValidationError("Timestamp must be a valid ISO 8601 value.") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValidationError("Timestamp must include a timezone, such as Z or +05:30.")
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def validate_text(value: str, field: str, *, required: bool = False, maximum: int = 4000) -> str:
