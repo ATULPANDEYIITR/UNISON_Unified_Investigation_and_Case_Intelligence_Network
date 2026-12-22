@@ -7,13 +7,13 @@ files. The SQLite database is intended for a single trusted local operator.
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
 import json
 import os
 import re
 import sqlite3
 import stat
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -81,8 +81,11 @@ class CaseStore:
 
     def __init__(self, database: str | os.PathLike[str]):
         raw = os.fspath(database)
-        self.database = raw if raw == ":memory:" else str(Path(raw).expanduser())
-        if self.database != ":memory:":
+        self._memory = raw == ":memory:"
+        self.database = (f"file:unison-{uuid.uuid4().hex}?mode=memory&cache=shared"
+                         if self._memory else str(Path(raw).expanduser()))
+        self._memory_keeper = sqlite3.connect(self.database, uri=True) if self._memory else None
+        if not self._memory:
             parent = Path(self.database).parent
             parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.initialize()
@@ -97,11 +100,11 @@ class CaseStore:
             connection.close()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database, timeout=10.0)
+        connection = sqlite3.connect(self.database, timeout=10.0, uri=self._memory)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
-        if self.database != ":memory:":
+        if not self._memory:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = FULL")
         return connection
@@ -202,7 +205,7 @@ class CaseStore:
         """
         with self._session() as connection:
             connection.executescript(schema)
-        if self.database != ":memory:":
+        if not self._memory:
             try:
                 os.chmod(self.database, 0o600)
             except OSError:

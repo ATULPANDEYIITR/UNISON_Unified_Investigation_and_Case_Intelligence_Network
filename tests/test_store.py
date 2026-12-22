@@ -97,6 +97,11 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(len(exported["notes"]), 1)
         json.dumps(exported)
 
+    def test_in_memory_database_survives_short_lived_sessions(self) -> None:
+        store = CaseStore(":memory:")
+        case = store.create_case("MEM-001", "In-memory case")
+        self.assertEqual(store.get_case("MEM-001")["id"], case["id"])
+
     def test_unknown_case_raises(self) -> None:
         with self.assertRaises(NotFoundError):
             self.store.get_case("does-not-exist")
