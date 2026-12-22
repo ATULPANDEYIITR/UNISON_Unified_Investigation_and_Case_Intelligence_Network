@@ -15,16 +15,34 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      - name: Verify successful main-branch push
+        id: source
+        env:
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Upstream event: ${SOURCE_EVENT}"
+          echo "Upstream branch: ${SOURCE_BRANCH}"
+          if [ "${SOURCE_EVENT}" = "push" ] && [ "${SOURCE_BRANCH}" = "main" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check out the exact CI-tested commit
+        if: steps.source.outputs.publish == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
 
       - name: Validate release version
+        if: steps.source.outputs.publish == 'true'
         id: version
         env:
           RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -64,6 +82,7 @@ jobs:
           fi
 
       - name: Create or verify the baseline backup tag
+        if: steps.source.outputs.publish == 'true'
         env:
           BASELINE_SHA: c877a80355b461b943e115a99891a7744b472f56
         shell: bash
@@ -82,7 +101,7 @@ jobs:
           fi
 
       - name: Create version tag and GitHub release
-        if: steps.version.outputs.should_release == 'true'
+        if: steps.source.outputs.publish == 'true' && steps.version.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
