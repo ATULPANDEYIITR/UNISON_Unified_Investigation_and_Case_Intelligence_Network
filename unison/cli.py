@@ -7,8 +7,8 @@ import getpass
 import json
 import os
 import sys
-from pathlib import Path
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from . import __version__
