@@ -1,77 +1,57 @@
 # Development progress
 
-## Baseline and access
+## Baseline and repository access
 
 - Repository: `ATULPANDEYIITR/UNISON_Unified_Investigation_and_Case_Intelligence_Network`.
 - Default branch: `main`.
-- Baseline commit: `c877a80355b461b943e115a99891a7744b472f56`.
-- Repository permissions confirmed: admin and push.
-- Original state preserved on both branch and annotated tag: `backup-before-agent`.
-- The backup branch and tag both point to the original baseline commit.
-- The original starter contained only a print-only Python file, a print-only C++ file, CMake configuration, README, and gitignore. No tests, package metadata, CI, or application documentation existed.
+- Original baseline: `c877a80355b461b943e115a99891a7744b472f56`.
+- Repository read/write permissions were confirmed.
+- Original starter state is preserved on branch and annotated tag `backup-before-agent`; the tag resolves to the exact baseline commit.
+- The initial repository had only print-only Python/C++ starter programs, a README, CMake file, and gitignore. No package metadata, tests, CI, or functional application existed.
 
-## Implementation completed
+## Application capabilities
 
-- [x] Added SQLite case, subject, relationship, event, note, evidence, custody, and audit services.
-- [x] Added SHA-256 evidence registration and integrity verification without copying or modifying evidence source files.
-- [x] Added Python CLI commands for case management, subject relationships, timelines, evidence, custody, audit, JSON export, and database backup.
-- [x] Added parameterized SQL, foreign-key enforcement, timestamp and field validation, and append-only audit/custody triggers.
-- [x] Added rejection of symbolic-link database paths and restrictive file permissions where supported.
-- [x] Added SQLite online backups with a consistency snapshot, `PRAGMA integrity_check`, SHA-256 digest output, and destination no-overwrite protection.
-- [x] Improved evidence verification so inaccessible files and operating-system read errors are reported as failed verification results.
-- [x] Added 15 Python unit and CLI tests, including backup, no-overwrite, same-database, and symlink database cases.
-- [x] Retained the C++17 companion and added 2 CTest smoke tests.
-- [x] Added CI for Python 3.11, 3.12, and 3.13, Ruff lint, Python tests, compilation, and C++ build checks.
-- [x] Added guarded release automation. It only publishes after successful CI on a pushed `main` commit and checks that package, Python, and CMake versions agree.
-- [x] Added README, SECURITY, PLAN, PROGRESS, CHANGELOG, and `.env.example` documentation.
+- [x] Case management: create, list, inspect, and update case status.
+- [x] Subject and relationship records, including optional evidence-linked relationships.
+- [x] Timezone-aware event timeline and append-only notes.
+- [x] Evidence registration with SHA-256 digest and byte size, without copying or modifying the source file.
+- [x] Evidence integrity verification with missing, inaccessible, and changed-source results.
+- [x] Append-only custody history and audit records.
+- [x] JSON case export.
+- [x] Consistent SQLite online backup with integrity check, SHA-256 output, restrictive permissions where supported, and no-overwrite protection.
+- [x] Database symbolic-link path rejection and SQLite foreign-key enforcement.
+- [x] SHA-256 hash-linked global audit chain and per-evidence custody chains.
+- [x] Hash-chain predecessor triggers and `unison integrity` verification command.
+- [x] Schema v1-to-v2 migration that backfills existing audit/custody rows in insertion order without deleting records.
+- [x] Export schema version 2, reflecting the hash-chain fields.
+- [x] Python CLI, package entry point, and C++17 companion.
+- [x] README, SECURITY, PLAN, PROGRESS, CHANGELOG, and environment example.
+- [x] CI release publisher with a successful-main-push guard and tag-existence check.
 
-## Verification
+## Latest verification
 
-- [x] Initial local reconstruction passed 12 Python tests, CMake configure/build, 2 CTest checks, package build/install, CLI smoke test, and secret-pattern scan.
-- [x] Latest application CI run **51084753493** passed on commit `aa77e1ffd705de71b8d855405f928637de28b6c3`.
-- [x] Python 3.11, 3.12, and 3.13 each passed package installation, Ruff, all 15 Python tests, and compileall.
-- [x] C++17 job passed CMake configure, build, and both CTest checks.
-- [x] Final main-branch CI run **51085430318** passed on commit `00571a67e68dfa670f5d7d8fe2e543bede1ef72d`, including the README quick-start smoke job.
-- [x] README smoke job passed end-to-end: install, case creation, subject linking, timeline, note, evidence registration and verification, custody, audit, JSON export, SQLite backup, and no-overwrite check.
-- [x] Release workflow run **51084867032** completed successfully.
-- [x] Release workflow checked out the exact CI-tested commit, validated all three version declarations, created/verified the baseline tag, and published the version tag and GitHub release.
-- [x] A clean GitHub Actions checkout of the exact remote commit was used for installation, lint, tests, Python compilation, native build, and native tests.
-- [x] The secret-pattern scan found no credential patterns in the original implementation review.
-- [ ] A separate interactive `git clone` from this container was not possible because this environment could not resolve `github.com`. The GitHub Actions clean checkout and all install/build/test steps passed. This is an environment limitation, not a failing CI check.
+- [x] GitHub Actions CI run **51089536000** passed on release commit `6fbecd588cb64d1742ce8bc40739c38dc2b74f98`.
+- [x] 21 Python unit and CLI tests passed on Python 3.11, 3.12, and 3.13, including v1-to-v2 migration, hash-chain tampering, predecessor enforcement, and CLI integrity verification.
+- [x] Ruff linting and Python compilation passed in all three Python matrix jobs.
+- [x] C++17 CMake configure/build and both CTest checks passed.
+- [x] README quick-start end-to-end smoke test passed with synthetic data: case, subjects, relationships, timeline, notes, evidence hashing, custody, audit, chain verification, JSON export, SQLite backup, and no-overwrite protection.
+- [x] GitHub Actions run **51089967526** passed on the final workflow commit `52f975383a4c3cd76a33d607572845792508bd30`; all five jobs succeeded.
+- [x] Local initial reconstruction checks passed. A separate interactive `git clone` inside the execution container could not be completed because the container could not resolve `github.com`. GitHub Actions successfully performed clean remote checkouts and the full install/build/test sequence.
 
-## Published commits and release
+## Release and backup verification
 
-- Planning: `697cd46275cb1319b60b11eb899969b340f5e2d7`.
-- Core case/evidence engine: `a9a09e81168869cbba16f0b33167039cccff20b2`.
-- Database session correction: `95b5d50b832eb36b53715e3924f2fae9a9fc3d81`.
-- Documentation and security: `0b049f39a28736a5f63143c8b376f6b83d1dc4e6`.
-- CI lint corrections: `2380284aeb4ae7e32a1df435145e3d89a4002528` and `e9eb9057694106fc1fa1f17dfdc8f6c09a5924a0`.
-- Final v1.1.0 code and release automation: `aa77e1ffd705de71b8d855405f928637de28b6c3`.
-- Backup branch: `backup-before-agent`.
-- Backup tag: `backup-before-agent`, verified target `c877a80355b461b943e115a99891a7744b472f56`.
-- Version tag: `v1.1.0`, verified target `aa77e1ffd705de71b8d855405f928637de28b6c3`.
-- GitHub release: https://github.com/ATULPANDEYIITR/UNISON_Unified_Investigation_and_Case_Intelligence_Network/releases/tag/v1.1.0
+- [x] Backup branch `backup-before-agent` and annotated tag `backup-before-agent` both preserve original commit `c877a80355b461b943e115a99891a7744b472f56`.
+- [x] Version tag `v1.1.0` and release were published.
+- [x] Version tag `v1.2.0` points to the CI-tested release commit `6fbecd588cb64d1742ce8bc40739c38dc2b74f98`.
+- [x] GitHub release **UNISON 1.2.0** is published: https://github.com/ATULPANDEYIITR/UNISON_Unified_Investigation_and_Case_Intelligence_Network/releases/tag/v1.2.0
+- [x] Release publisher run **51089710559** completed successfully after validating the successful main-branch CI event, the package/Python/CMake version agreement, and the existing baseline backup tag.
+- [x] The release workflow's explicit source-event preflight and tag-existence guard are part of the current `main` branch.
+- [x] Latest `main` commit: `52f975383a4c3cd76a33d607572845792508bd30`.
 
-## Deployment and operational boundary
+## Deployment and security boundary
 
-UNISON 1.1.0 is a local-first CLI application. It has no web server or hosted endpoint, so there is no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
+UNISON 1.2.0 is a local-first CLI application; it has no web server or hosted endpoint and therefore no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
 
-This version is suitable for software evaluation and controlled demonstrations with synthetic or non-sensitive data. It does not provide authenticated users, role-based access control, database encryption, immutable external audit storage, certified forensic acquisition, or legally validated chain of custody. Before handling real or regulated investigation records, those controls require an approved design, implementation, and independent review.
+Hash chains detect record edits, deletion, and reordering when a trusted prior chain is retained. They do not prevent a person with unrestricted database access from rewriting the full local database and recomputing the hashes. Independent tamper evidence requires external chain-head anchoring in separately controlled storage.
 
-
-## 1.2.0 audit and custody integrity hardening
-
-- [x] Added one SHA-256 hash chain for audit entries and a separate hash chain for each evidence item's custody entries.
-- [x] Added predecessor-link triggers to reject chain inserts that do not extend the current chain head.
-- [x] Retained append-only update/delete triggers for audit and custody records.
-- [x] Added schema v1-to-v2 migration that backfills existing rows in original insertion order without discarding case history.
-- [x] Added `unison integrity` to verify both hash-chain families and identify the first invalid row.
-- [x] Changed audit/custody list and export ordering to match recorded insertion order.
-- [x] Updated case export schema version to 2 and documented the migration and hash-chain limits.
-- [x] Added five additional Python tests for valid chains, tamper detection, migration preservation, and invalid predecessor rejection, plus a CLI integrity test.
-- [ ] Verify CI across Python 3.11, 3.12, 3.13, C++ and README smoke test.
-- [ ] Verify automated `v1.2.0` release and baseline backup tag workflow after successful CI.
-
-## Hash-chain security boundary
-
-The hashes make edits, removals, and reordering detectable while a trusted prior chain is retained. They do not prevent a person with unrestricted access from rewriting the whole local database and recomputing hashes. Independent tamper evidence requires external anchoring of chain heads in separately controlled storage. UNISON still does not authenticate operators or certify a legal chain of custody.
+This release remains a single-operator application. It does not provide authenticated users, role-based access control, database encryption, certified forensic acquisition, or legally validated chain of custody. It is intended for software evaluation and synthetic/non-sensitive demonstrations until those controls receive an approved design, implementation, and independent review.
