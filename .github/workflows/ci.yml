@@ -45,3 +45,74 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  readme-smoke:
+    name: README quick-start smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install using the documented command
+        run: python -m pip install .
+      - name: Exercise the documented case and evidence workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_DIR="$(mktemp -d)"
+          export UNISON_DB_PATH="$RUN_DIR/unison.sqlite3"
+          export UNISON_ACTOR="ci-demo-operator"
+
+          unison init
+          unison case create --number CI-README-001 --title "Synthetic README smoke test" --description "Automated documentation verification" --priority normal
+
+          SUBJECT_A="$(unison subject add CI-README-001 --kind person --name "Synthetic Subject A" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          SUBJECT_B="$(unison subject add CI-README-001 --kind organization --name "Synthetic Organization B" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          unison subject link CI-README-001 "$SUBJECT_A" "$SUBJECT_B" --relationship "synthetic association"
+          unison subject list CI-README-001
+
+          unison event add CI-README-001 --type observation --description "Synthetic event for README smoke test" --occurred-at "2026-12-22T10:30:00+05:30" --location "Example location"
+          unison note add CI-README-001 --body "Synthetic note for automated smoke test."
+
+          printf '%s\n' "UNISON synthetic evidence file" > "$RUN_DIR/evidence.txt"
+          EVIDENCE_ID="$(unison evidence add CI-README-001 --label "Synthetic test document" --source "$RUN_DIR/evidence.txt" --acquired-by "$UNISON_ACTOR" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          unison evidence custody "$EVIDENCE_ID" --action transferred --notes "Synthetic handoff"
+          unison evidence verify CI-README-001
+          unison evidence custody-list "$EVIDENCE_ID"
+          unison audit CI-README-001
+          unison case status CI-README-001 in_progress
+          unison case list --status in_progress
+
+          unison export CI-README-001 --output "$RUN_DIR/case-export.json"
+          unison backup --output "$RUN_DIR/database-backup.sqlite3"
+
+          set +e
+          unison backup --output "$RUN_DIR/database-backup.sqlite3"
+          BACKUP_EXIT_CODE=$?
+          set -e
+          test "$BACKUP_EXIT_CODE" -eq 2
+
+          python3 - "$RUN_DIR" <<'PY'
+          import json
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          exported = json.loads((root / "case-export.json").read_text(encoding="utf-8"))
+          assert exported["case"]["case_number"] == "CI-README-001"
+          assert len(exported["subjects"]) == 2
+          assert len(exported["relationships"]) == 1
+          assert len(exported["events"]) == 1
+          assert len(exported["evidence"]) == 1
+          assert len(exported["evidence"][0]["custody"]) == 2
+
+          connection = sqlite3.connect(root / "database-backup.sqlite3")
+          try:
+              assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+              assert connection.execute("SELECT COUNT(*) FROM cases").fetchone()[0] == 1
+          finally:
+              connection.close()
+          print("README quick-start smoke test passed.")
+          PY
