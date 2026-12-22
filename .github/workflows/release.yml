@@ -1,0 +1,106 @@
+name: Publish release
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unison-release-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the exact CI-tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Validate release version
+        id: version
+        env:
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          package_version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          init_text = Path("unison/__init__.py").read_text()
+          match = re.search(r'^__version__ = "([^"]+)"$', init_text, re.MULTILINE)
+          cmake_text = Path("CMakeLists.txt").read_text()
+          cmake_match = re.search(r'project\([^\n]*VERSION ([0-9]+\.[0-9]+\.[0-9]+)', cmake_text)
+          if not match or not cmake_match:
+              raise SystemExit("Could not read all three release version declarations.")
+          versions = {package_version, match.group(1), cmake_match.group(1)}
+          if len(versions) != 1 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", package_version):
+              raise SystemExit(f"Version declarations disagree or are not SemVer: {versions}")
+          print(package_version)
+          PY
+          )"
+          if git cat-file -e "${RELEASE_SHA}^:pyproject.toml" 2>/dev/null; then
+            PREVIOUS_VERSION="$(git show "${RELEASE_SHA}^:pyproject.toml" | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
+          else
+            PREVIOUS_VERSION=""
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "$VERSION" = "$PREVIOUS_VERSION" ]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or verify the baseline backup tag
+        env:
+          BASELINE_SHA: c877a80355b461b943e115a99891a7744b472f56
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags origin
+          git cat-file -e "${BASELINE_SHA}^{commit}"
+          if git show-ref --tags --verify --quiet refs/tags/backup-before-agent; then
+            TAG_TARGET="$(git rev-list -n 1 refs/tags/backup-before-agent)"
+            test "$TAG_TARGET" = "$BASELINE_SHA"
+          else
+            git tag -a backup-before-agent "$BASELINE_SHA" -m "UNISON baseline before automated implementation"
+            git push origin refs/tags/backup-before-agent
+          fi
+
+      - name: Create version tag and GitHub release
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags origin
+          if git show-ref --tags --verify --quiet "refs/tags/${TAG}"; then
+            TAG_TARGET="$(git rev-list -n 1 "refs/tags/${TAG}")"
+            test "$TAG_TARGET" = "$RELEASE_SHA"
+          else
+            git tag -a "$TAG" "$RELEASE_SHA" -m "UNISON ${VERSION}"
+            git push origin "refs/tags/${TAG}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+          else
+            gh release create "$TAG" --verify-tag --title "UNISON ${VERSION}" --generate-notes
+          fi

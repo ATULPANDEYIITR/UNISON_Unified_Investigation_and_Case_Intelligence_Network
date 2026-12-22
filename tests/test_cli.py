@@ -22,6 +22,15 @@ class CLITests(unittest.TestCase):
             self.assertTrue(any('"status": "ready"' in line for line in lines))
             self.assertTrue(any('"case_number": "CLI-001"' in line for line in lines))
 
+    def test_cli_backup_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "cli.sqlite3")
+            output = Path(directory) / "backup.sqlite3"
+            self.assertEqual(main(["--db", database, "case", "create", "--number", "BKP-001",
+                                   "--title", "Backup test"]), 0)
+            self.assertEqual(main(["--db", database, "backup", "--output", str(output)]), 0)
+            self.assertTrue(output.is_file())
+
     def test_invalid_command_data_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             error = io.StringIO()

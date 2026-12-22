@@ -82,12 +82,33 @@ class CaseStore:
     def __init__(self, database: str | os.PathLike[str]):
         raw = os.fspath(database)
         self._memory = raw == ":memory:"
-        self.database = (f"file:unison-{uuid.uuid4().hex}?mode=memory&cache=shared"
-                         if self._memory else str(Path(raw).expanduser()))
-        self._memory_keeper = sqlite3.connect(self.database, uri=True) if self._memory else None
-        if not self._memory:
-            parent = Path(self.database).parent
-            parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database_path: Path | None = None
+        if self._memory:
+            self.database = f"file:unison-{uuid.uuid4().hex}?mode=memory&cache=shared"
+            self._memory_keeper = sqlite3.connect(self.database, uri=True)
+        else:
+            self.database_path = Path(raw).expanduser()
+            self.database_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.database = str(self.database_path)
+            if self.database_path.is_symlink():
+                raise ValidationError("Database path cannot be a symbolic link.")
+            if self.database_path.exists() and not self.database_path.is_file():
+                raise ValidationError("Database path must be a regular file.")
+            if not self.database_path.exists():
+                flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                try:
+                    descriptor = os.open(self.database_path, flags, 0o600)
+                except FileExistsError:
+                    descriptor = None
+                if descriptor is not None:
+                    os.close(descriptor)
+            if self.database_path.is_symlink() or not self.database_path.is_file():
+                raise ValidationError("Database path must be a regular, non-symlink file.")
+            try:
+                os.chmod(self.database_path, 0o600)
+            except OSError:
+                pass
+            self._memory_keeper = None
         self.initialize()
 
     @contextmanager
@@ -473,9 +494,43 @@ class CaseStore:
                 results.append({"evidence_id": row["id"], "ok": actual == row["sha256"] and size == row["file_size"],
                                 "reason": "match" if actual == row["sha256"] and size == row["file_size"] else "digest_or_size_mismatch",
                                 "expected_sha256": row["sha256"], "actual_sha256": actual, "expected_size": row["file_size"], "actual_size": size})
-            except ValidationError as exc:
+            except (ValidationError, OSError) as exc:
                 results.append({"evidence_id": row["id"], "ok": False, "reason": "source_unreadable", "error": str(exc), "expected_sha256": row["sha256"], "actual_sha256": None})
         return results
+
+    def backup(self, destination: str | os.PathLike[str]) -> dict[str, Any]:
+        """Create a consistent SQLite snapshot without overwriting an existing file."""
+        target = Path(destination).expanduser()
+        if not self._memory and target.resolve(strict=False) == Path(self.database).resolve(strict=False):
+            raise ValidationError("Backup destination must differ from the active database.")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if target.is_symlink() or target.exists():
+            raise ValidationError(f"Backup destination already exists: {target}")
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(target, flags, 0o600)
+        os.close(descriptor)
+        try:
+            with self._session() as source:
+                destination_connection = sqlite3.connect(str(target), timeout=10.0)
+                try:
+                    source.backup(destination_connection)
+                    integrity = destination_connection.execute("PRAGMA integrity_check").fetchone()
+                    if integrity is None or integrity[0] != "ok":
+                        raise sqlite3.DatabaseError("Backup integrity check failed.")
+                finally:
+                    destination_connection.close()
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            digest, size, resolved = self._hash_file(target)
+            return {"path": resolved, "file_size": size, "sha256": digest, "integrity": "ok"}
+        except Exception:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def list_audit(self, case_ref: str | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or limit < 1 or limit > 1000:

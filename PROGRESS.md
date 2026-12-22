@@ -19,9 +19,13 @@
 - [x] Added a Python CLI, JSON case export, validation, parameterized SQL, foreign keys, and local database permissions.
 - [x] Added append-only audit and custody triggers.
 - [x] Added in-memory and file-backed database support.
-- [x] Added 12 Python unit and CLI tests.
+- [x] Added symlink rejection and restrictive permissions for database files where supported.
+- [x] Added consistent SQLite online backups with integrity checks, SHA-256 output, and no-overwrite protection.
+- [x] Improved evidence verification to report filesystem read failures as failed checks.
+- [x] Added 15 Python unit and CLI tests, including database backup and database symlink cases.
 - [x] Retained the C++17 companion and added 2 CTest smoke tests.
 - [x] Added CI for Python 3.11, 3.12, and 3.13, Ruff, Python tests, compilation, and C++ build checks.
+- [x] Added a guarded post-CI release workflow that creates and verifies the baseline tag and publishes a version tag/release after a successful main-branch CI run when the semantic version changes.
 - [x] Added README, security guidance, environment example, changelog, and this progress record.
 
 ## Local verification
@@ -60,3 +64,14 @@ UNISON is a local CLI application with no web server or hosted endpoint. No depl
 1. Create the `backup-before-agent` and `v1.0.0` tags when a tag-writing capability is available.
 2. Perform a separate manual clone-and-README verification from a network-enabled environment.
 3. Before real or regulated investigative use, add an approved identity and authorization model, encryption and key management, protected backups, monitoring, independent security review, and legal/records-management approvals.
+
+
+## Follow-on hardening and release automation
+
+- [x] Added a SQLite online-backup command: `unison backup --output PATH`.
+- [x] Added backup integrity verification and SHA-256 result reporting.
+- [x] Added tests that reopen the backup database and confirm no-overwrite and same-database protection.
+- [x] Added rejection of symlink database paths and owner-only database file creation where supported.
+- [x] Added a CI-triggered release publisher, restricted to successful push runs on `main`.
+- [ ] Verify the new 1.1.0 CI run and confirm `backup-before-agent`, `v1.1.0`, and the GitHub release are created from the exact CI-tested commit.
+- [ ] Verify the manual clone check separately. The runner's clean checkout is tested by CI; a local container clone remains blocked by unavailable DNS.

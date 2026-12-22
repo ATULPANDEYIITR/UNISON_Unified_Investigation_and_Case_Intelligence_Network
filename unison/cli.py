@@ -118,6 +118,9 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("case_ref")
     export.add_argument("--output", help="New file path. Existing files are never overwritten.")
 
+    backup = commands.add_parser("backup", help="Create a consistent SQLite database backup.")
+    backup.add_argument("--output", required=True, help="New backup file path. Existing files are never overwritten.")
+
     return parser
 
 
@@ -191,6 +194,8 @@ def run(args: argparse.Namespace) -> int:
             _emit({"output": str(Path(args.output).expanduser()), "status": "written"})
         else:
             print(rendered)
+    elif args.command == "backup":
+        _emit(store.backup(args.output))
     return 0
 
 

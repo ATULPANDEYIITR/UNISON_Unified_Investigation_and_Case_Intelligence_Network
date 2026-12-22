@@ -120,6 +120,14 @@ unison export UN-2026-001 --output ./case-exports/UN-2026-001.json
 
 Exports contain case details, notes, names, relationships, audit records, source paths, evidence hashes, and custody history. Treat them as sensitive records. The output command refuses to overwrite an existing file and requests owner-only permissions where supported.
 
+Create a consistent SQLite snapshot for backup:
+
+```bash
+unison backup --output ./backups/unison-2026-12-22.sqlite3
+```
+
+The backup command uses SQLite's online backup API, checks the resulting database with `PRAGMA integrity_check`, calculates a SHA-256 digest, and refuses to overwrite an existing destination. Keep backup files encrypted and access-controlled. This command creates a database snapshot; it does not back up the external evidence source files referenced by case records.
+
 For all commands and options:
 
 ```bash

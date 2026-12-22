@@ -15,12 +15,15 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Verify evidence source integrity and report missing or changed files.
 - [x] Make custody and audit records append-only through database triggers.
 - [x] Export a complete case record as JSON.
+- [x] Create consistent SQLite online backups with no-overwrite protection and a database integrity check.
+- [x] Reject symbolic-link database paths and create local database files with restrictive permissions where supported.
 - [x] Add automated unit and CLI tests.
 - [x] Add CI for Python linting, tests, compilation, and C++ build checks.
 - [x] Document architecture, configuration, safe use, limitations, and troubleshooting.
+- [x] Automate baseline backup tagging and semantic-version release publication after successful main-branch CI.
 - [x] Confirm the latest remote CI workflow passes after publishing changes.
 - [ ] Perform a separate manual clone and README-only installation check. GitHub Actions performed a clean checkout and passed install/build/test; a direct container clone is blocked by DNS resolution for github.com.
-- [ ] Create backup and release tags. The available GitHub actions do not expose tag or release creation; the starting state is preserved on branch `backup-before-agent`.
+- [ ] Confirm the CI-driven creation of `backup-before-agent` and `v1.1.0` tags and the corresponding GitHub release.
 
 ## Prioritized milestones
 

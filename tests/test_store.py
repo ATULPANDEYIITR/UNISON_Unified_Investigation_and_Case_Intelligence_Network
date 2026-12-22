@@ -102,6 +102,30 @@ class CaseStoreTests(unittest.TestCase):
         case = store.create_case("MEM-001", "In-memory case")
         self.assertEqual(store.get_case("MEM-001")["id"], case["id"])
 
+    def test_database_backup_is_consistent_and_never_overwrites(self) -> None:
+        target = self.root / "backups" / "unison-copy.sqlite3"
+        result = self.store.backup(target)
+        self.assertEqual(result["integrity"], "ok")
+        self.assertEqual(result["sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+        connection = sqlite3.connect(target)
+        try:
+            row = connection.execute("SELECT case_number FROM cases").fetchone()
+            self.assertEqual(row[0], "UN-2026-001")
+        finally:
+            connection.close()
+        with self.assertRaises(ValidationError):
+            self.store.backup(target)
+        with self.assertRaises(ValidationError):
+            self.store.backup(self.root / "unison.sqlite3")
+
+    def test_database_rejects_symlink(self) -> None:
+        target = self.root / "real-database.sqlite3"
+        target.write_bytes(b"")
+        link = self.root / "linked-database.sqlite3"
+        link.symlink_to(target)
+        with self.assertRaises(ValidationError):
+            CaseStore(link)
+
     def test_unknown_case_raises(self) -> None:
         with self.assertRaises(NotFoundError):
             self.store.get_case("does-not-exist")
