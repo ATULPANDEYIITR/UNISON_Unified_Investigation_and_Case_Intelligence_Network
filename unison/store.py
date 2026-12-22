@@ -1,0 +1,519 @@
+"""SQLite-backed case, subject, event, evidence, and audit services.
+
+UNISON records evidence metadata and hashes. It never copies or modifies source
+files. The SQLite database is intended for a single trusted local operator.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from contextlib import contextmanager
+import json
+import os
+import re
+import sqlite3
+import stat
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+CASE_STATUSES = ("open", "in_progress", "closed", "archived")
+PRIORITIES = ("low", "normal", "high", "critical")
+SUBJECT_KINDS = ("person", "organization", "asset", "vehicle", "location", "account", "other")
+CUSTODY_ACTIONS = ("acquired", "accessed", "transferred", "sealed", "unsealed", "analyzed", "returned", "destroyed")
+CASE_NUMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$")
+
+
+class UNISONError(Exception):
+    """Base class for expected application errors."""
+
+
+class ValidationError(UNISONError):
+    """Raised when user-provided data fails validation."""
+
+
+class NotFoundError(UNISONError):
+    """Raised when a requested record does not exist."""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def validate_timestamp(value: str | None) -> str:
+    if value is None or value == "":
+        return utc_now()
+    if not isinstance(value, str) or len(value) > 64:
+        raise ValidationError("Timestamp must be an ISO 8601 string with a timezone.")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValidationError("Timestamp must be a valid ISO 8601 value.") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValidationError("Timestamp must include a timezone, such as Z or +05:30.")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def validate_text(value: str, field: str, *, required: bool = False, maximum: int = 4000) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} must be text.")
+    cleaned = value.strip()
+    if required and not cleaned:
+        raise ValidationError(f"{field} is required.")
+    if len(cleaned) > maximum:
+        raise ValidationError(f"{field} must be {maximum} characters or fewer.")
+    if "\x00" in cleaned:
+        raise ValidationError(f"{field} cannot contain NUL characters.")
+    return cleaned
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class CaseStore:
+    """Application service backed by a local SQLite database."""
+
+    def __init__(self, database: str | os.PathLike[str]):
+        raw = os.fspath(database)
+        self.database = raw if raw == ":memory:" else str(Path(raw).expanduser())
+        if self.database != ":memory:":
+            parent = Path(self.database).parent
+            parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.initialize()
+
+    @contextmanager
+    def _session(self):
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database, timeout=10.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        if self.database != ":memory:":
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("PRAGMA synchronous = FULL")
+        return connection
+
+    def initialize(self) -> None:
+        schema = """
+        CREATE TABLE IF NOT EXISTS cases (
+            id TEXT PRIMARY KEY,
+            case_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL CHECK(status IN ('open','in_progress','closed','archived')),
+            priority TEXT NOT NULL CHECK(priority IN ('low','normal','high','critical')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS subjects (
+            id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+            kind TEXT NOT NULL CHECK(kind IN ('person','organization','asset','vehicle','location','account','other')),
+            name TEXT NOT NULL,
+            details TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_subjects_case ON subjects(case_id);
+        CREATE TABLE IF NOT EXISTS evidence (
+            id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+            label TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+            file_size INTEGER NOT NULL CHECK(file_size >= 0),
+            acquired_at TEXT NOT NULL,
+            acquired_by TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_evidence_case ON evidence(case_id);
+        CREATE TABLE IF NOT EXISTS relationships (
+            id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+            source_subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+            target_subject_id TEXT NOT NULL REFERENCES subjects(id) ON DELETE RESTRICT,
+            relationship TEXT NOT NULL,
+            evidence_id TEXT REFERENCES evidence(id) ON DELETE RESTRICT,
+            created_at TEXT NOT NULL,
+            CHECK(source_subject_id <> target_subject_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_relationships_case ON relationships(case_id);
+        CREATE TABLE IF NOT EXISTS case_events (
+            id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+            occurred_at TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            description TEXT NOT NULL,
+            location TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_case_time ON case_events(case_id, occurred_at);
+        CREATE TABLE IF NOT EXISTS case_notes (
+            id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_notes_case ON case_notes(case_id);
+        CREATE TABLE IF NOT EXISTS custody_entries (
+            id TEXT PRIMARY KEY,
+            evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE RESTRICT,
+            action TEXT NOT NULL CHECK(action IN ('acquired','accessed','transferred','sealed','unsealed','analyzed','returned','destroyed')),
+            actor TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            recorded_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_custody_evidence_time ON custody_entries(evidence_id, occurred_at);
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id TEXT PRIMARY KEY,
+            case_id TEXT REFERENCES cases(id) ON DELETE RESTRICT,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            occurred_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_case_time ON audit_log(case_id, occurred_at);
+        CREATE TRIGGER IF NOT EXISTS audit_log_no_update
+        BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
+        BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS custody_no_update
+        BEFORE UPDATE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS custody_no_delete
+        BEFORE DELETE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END;
+        PRAGMA user_version = 1;
+        """
+        with self._session() as connection:
+            connection.executescript(schema)
+        if self.database != ":memory:":
+            try:
+                os.chmod(self.database, 0o600)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        return dict(row) if row is not None else None
+
+    @staticmethod
+    def _audit(connection: sqlite3.Connection, *, case_id: str | None, actor: str,
+               action: str, entity_type: str, entity_id: str, details: dict[str, Any] | None = None) -> None:
+        connection.execute(
+            "INSERT INTO audit_log(id,case_id,actor,action,entity_type,entity_id,details_json,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
+            (_new_id(), case_id, actor, action, entity_type, entity_id, _json(details or {}), utc_now()),
+        )
+
+    @staticmethod
+    def _require_case(connection: sqlite3.Connection, case_ref: str) -> sqlite3.Row:
+        row = connection.execute(
+            "SELECT * FROM cases WHERE id = ? OR case_number = ?", (case_ref, case_ref)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"Case not found: {case_ref}")
+        return row
+
+    def create_case(self, case_number: str, title: str, *, description: str = "",
+                    priority: str = "normal", actor: str = "local-operator") -> dict[str, Any]:
+        case_number = validate_text(case_number, "Case number", required=True, maximum=64)
+        if not CASE_NUMBER_RE.fullmatch(case_number):
+            raise ValidationError("Case number may contain letters, digits, dot, underscore, slash, and hyphen.")
+        title = validate_text(title, "Title", required=True, maximum=200)
+        description = validate_text(description, "Description", maximum=4000)
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        if priority not in PRIORITIES:
+            raise ValidationError(f"Priority must be one of: {', '.join(PRIORITIES)}.")
+        now, record_id = utc_now(), _new_id()
+        with self._session() as connection:
+            try:
+                connection.execute(
+                    "INSERT INTO cases(id,case_number,title,description,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (record_id, case_number, title, description, "open", priority, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "case_number" in str(exc).lower():
+                    raise ValidationError(f"Case number already exists: {case_number}") from exc
+                raise
+            self._audit(connection, case_id=record_id, actor=actor, action="case.created",
+                        entity_type="case", entity_id=record_id, details={"case_number": case_number})
+            row = connection.execute("SELECT * FROM cases WHERE id = ?", (record_id,)).fetchone()
+        return self._dict(row) or {}
+
+    def list_cases(self, status: str | None = None) -> list[dict[str, Any]]:
+        if status is not None and status not in CASE_STATUSES:
+            raise ValidationError(f"Status must be one of: {', '.join(CASE_STATUSES)}.")
+        with self._session() as connection:
+            if status:
+                rows = connection.execute("SELECT * FROM cases WHERE status = ? ORDER BY created_at DESC", (status,)).fetchall()
+            else:
+                rows = connection.execute("SELECT * FROM cases ORDER BY created_at DESC").fetchall()
+        return [dict(row) for row in rows]
+
+    def get_case(self, case_ref: str) -> dict[str, Any]:
+        with self._session() as connection:
+            row = connection.execute("SELECT * FROM cases WHERE id = ? OR case_number = ?", (case_ref, case_ref)).fetchone()
+        if row is None:
+            raise NotFoundError(f"Case not found: {case_ref}")
+        return dict(row)
+
+    def set_case_status(self, case_ref: str, status: str, *, actor: str = "local-operator") -> dict[str, Any]:
+        if status not in CASE_STATUSES:
+            raise ValidationError(f"Status must be one of: {', '.join(CASE_STATUSES)}.")
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            connection.execute("UPDATE cases SET status = ?, updated_at = ? WHERE id = ?", (status, utc_now(), case["id"]))
+            self._audit(connection, case_id=case["id"], actor=actor, action="case.status_changed",
+                        entity_type="case", entity_id=case["id"], details={"from": case["status"], "to": status})
+            row = connection.execute("SELECT * FROM cases WHERE id = ?", (case["id"],)).fetchone()
+        return dict(row)
+
+    def add_subject(self, case_ref: str, kind: str, name: str, *, details: str = "",
+                    actor: str = "local-operator") -> dict[str, Any]:
+        if kind not in SUBJECT_KINDS:
+            raise ValidationError(f"Subject kind must be one of: {', '.join(SUBJECT_KINDS)}.")
+        name = validate_text(name, "Subject name", required=True, maximum=200)
+        details = validate_text(details, "Details", maximum=4000)
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        record_id, now = _new_id(), utc_now()
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            connection.execute("INSERT INTO subjects(id,case_id,kind,name,details,created_at) VALUES(?,?,?,?,?,?)",
+                               (record_id, case["id"], kind, name, details, now))
+            self._audit(connection, case_id=case["id"], actor=actor, action="subject.created",
+                        entity_type="subject", entity_id=record_id, details={"kind": kind, "name": name})
+            row = connection.execute("SELECT * FROM subjects WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    def list_subjects(self, case_ref: str) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            rows = connection.execute("SELECT * FROM subjects WHERE case_id = ? ORDER BY created_at", (case["id"],)).fetchall()
+        return [dict(row) for row in rows]
+
+    def link_subjects(self, case_ref: str, source_id: str, target_id: str, relationship: str, *,
+                      evidence_id: str | None = None, actor: str = "local-operator") -> dict[str, Any]:
+        relationship = validate_text(relationship, "Relationship", required=True, maximum=120)
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        if source_id == target_id:
+            raise ValidationError("A subject cannot be linked to itself.")
+        record_id, now = _new_id(), utc_now()
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            for subject_id in (source_id, target_id):
+                exists = connection.execute("SELECT 1 FROM subjects WHERE id = ? AND case_id = ?", (subject_id, case["id"])).fetchone()
+                if exists is None:
+                    raise ValidationError(f"Subject does not belong to this case: {subject_id}")
+            if evidence_id is not None:
+                evidence = connection.execute("SELECT 1 FROM evidence WHERE id = ? AND case_id = ?", (evidence_id, case["id"])).fetchone()
+                if evidence is None:
+                    raise ValidationError("Linked evidence must belong to the same case.")
+            connection.execute(
+                "INSERT INTO relationships(id,case_id,source_subject_id,target_subject_id,relationship,evidence_id,created_at) VALUES(?,?,?,?,?,?,?)",
+                (record_id, case["id"], source_id, target_id, relationship, evidence_id, now),
+            )
+            self._audit(connection, case_id=case["id"], actor=actor, action="relationship.created",
+                        entity_type="relationship", entity_id=record_id,
+                        details={"source": source_id, "target": target_id, "relationship": relationship})
+            row = connection.execute("SELECT * FROM relationships WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    def list_relationships(self, case_ref: str) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            rows = connection.execute("SELECT * FROM relationships WHERE case_id = ? ORDER BY created_at", (case["id"],)).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_event(self, case_ref: str, event_type: str, description: str, *, occurred_at: str | None = None,
+                  location: str = "", actor: str = "local-operator") -> dict[str, Any]:
+        event_type = validate_text(event_type, "Event type", required=True, maximum=120)
+        description = validate_text(description, "Description", required=True, maximum=4000)
+        location = validate_text(location, "Location", maximum=300)
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        timestamp, record_id, now = validate_timestamp(occurred_at), _new_id(), utc_now()
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            connection.execute("INSERT INTO case_events(id,case_id,occurred_at,event_type,description,location,created_at) VALUES(?,?,?,?,?,?,?)",
+                               (record_id, case["id"], timestamp, event_type, description, location, now))
+            self._audit(connection, case_id=case["id"], actor=actor, action="event.created",
+                        entity_type="event", entity_id=record_id, details={"event_type": event_type})
+            row = connection.execute("SELECT * FROM case_events WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    def add_note(self, case_ref: str, body: str, *, author: str = "local-operator") -> dict[str, Any]:
+        body = validate_text(body, "Note", required=True, maximum=10000)
+        author = validate_text(author, "Author", required=True, maximum=120)
+        record_id, now = _new_id(), utc_now()
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            connection.execute("INSERT INTO case_notes(id,case_id,author,body,created_at) VALUES(?,?,?,?,?)",
+                               (record_id, case["id"], author, body, now))
+            self._audit(connection, case_id=case["id"], actor=author, action="note.created",
+                        entity_type="note", entity_id=record_id)
+            row = connection.execute("SELECT * FROM case_notes WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    @staticmethod
+    def _hash_file(path: str | os.PathLike[str]) -> tuple[str, int, str]:
+        raw_path = Path(path).expanduser()
+        if raw_path.is_symlink():
+            raise ValidationError("Evidence source cannot be a symbolic link.")
+        try:
+            resolved = raw_path.resolve(strict=True)
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(resolved, flags)
+        except (OSError, RuntimeError) as exc:
+            raise ValidationError(f"Cannot safely open evidence source: {exc}") from exc
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValidationError("Evidence source must be a regular file.")
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+        finally:
+            os.close(descriptor)
+        return digest.hexdigest(), size, str(resolved)
+
+    def add_evidence(self, case_ref: str, label: str, source_path: str | os.PathLike[str], *,
+                     acquired_by: str, notes: str = "", acquired_at: str | None = None,
+                     actor: str | None = None) -> dict[str, Any]:
+        label = validate_text(label, "Evidence label", required=True, maximum=200)
+        acquired_by = validate_text(acquired_by, "Acquired by", required=True, maximum=120)
+        notes = validate_text(notes, "Evidence notes", maximum=4000)
+        actor = validate_text(actor or acquired_by, "Actor", required=True, maximum=120)
+        timestamp, now = validate_timestamp(acquired_at), utc_now()
+        digest, size, resolved_path = self._hash_file(source_path)
+        record_id = _new_id()
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            connection.execute(
+                "INSERT INTO evidence(id,case_id,label,source_path,sha256,file_size,acquired_at,acquired_by,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (record_id, case["id"], label, resolved_path, digest, size, timestamp, acquired_by, notes, now),
+            )
+            connection.execute(
+                "INSERT INTO custody_entries(id,evidence_id,action,actor,occurred_at,notes,recorded_at) VALUES(?,?,?,?,?,?,?)",
+                (_new_id(), record_id, "acquired", acquired_by, timestamp, "Initial registration", now),
+            )
+            self._audit(connection, case_id=case["id"], actor=actor, action="evidence.registered",
+                        entity_type="evidence", entity_id=record_id,
+                        details={"sha256": digest, "file_size": size, "label": label})
+            row = connection.execute("SELECT * FROM evidence WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    def list_evidence(self, case_ref: str) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            rows = connection.execute("SELECT * FROM evidence WHERE case_id = ? ORDER BY acquired_at", (case["id"],)).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_custody_entry(self, evidence_id: str, action: str, actor: str, *, notes: str = "",
+                          occurred_at: str | None = None) -> dict[str, Any]:
+        if action not in CUSTODY_ACTIONS:
+            raise ValidationError(f"Custody action must be one of: {', '.join(CUSTODY_ACTIONS)}.")
+        actor = validate_text(actor, "Actor", required=True, maximum=120)
+        notes = validate_text(notes, "Custody notes", maximum=4000)
+        timestamp, record_id, now = validate_timestamp(occurred_at), _new_id(), utc_now()
+        with self._session() as connection:
+            evidence = connection.execute("SELECT * FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
+            if evidence is None:
+                raise NotFoundError(f"Evidence not found: {evidence_id}")
+            connection.execute("INSERT INTO custody_entries(id,evidence_id,action,actor,occurred_at,notes,recorded_at) VALUES(?,?,?,?,?,?,?)",
+                               (record_id, evidence_id, action, actor, timestamp, notes, now))
+            self._audit(connection, case_id=evidence["case_id"], actor=actor, action="evidence.custody_recorded",
+                        entity_type="evidence", entity_id=evidence_id, details={"custody_entry_id": record_id, "action": action})
+            row = connection.execute("SELECT * FROM custody_entries WHERE id = ?", (record_id,)).fetchone()
+        return dict(row)
+
+    def list_custody(self, evidence_id: str) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            exists = connection.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
+            if exists is None:
+                raise NotFoundError(f"Evidence not found: {evidence_id}")
+            rows = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY occurred_at, recorded_at", (evidence_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def verify_evidence(self, case_ref: str | None = None) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            if case_ref:
+                case = self._require_case(connection, case_ref)
+                rows = connection.execute("SELECT * FROM evidence WHERE case_id = ? ORDER BY acquired_at", (case["id"],)).fetchall()
+            else:
+                rows = connection.execute("SELECT * FROM evidence ORDER BY acquired_at").fetchall()
+        results = []
+        for row in rows:
+            path = Path(row["source_path"])
+            if not path.exists() or not path.is_file():
+                results.append({"evidence_id": row["id"], "ok": False, "reason": "source_missing", "expected_sha256": row["sha256"], "actual_sha256": None})
+                continue
+            try:
+                actual, size, _ = self._hash_file(path)
+                results.append({"evidence_id": row["id"], "ok": actual == row["sha256"] and size == row["file_size"],
+                                "reason": "match" if actual == row["sha256"] and size == row["file_size"] else "digest_or_size_mismatch",
+                                "expected_sha256": row["sha256"], "actual_sha256": actual, "expected_size": row["file_size"], "actual_size": size})
+            except ValidationError as exc:
+                results.append({"evidence_id": row["id"], "ok": False, "reason": "source_unreadable", "error": str(exc), "expected_sha256": row["sha256"], "actual_sha256": None})
+        return results
+
+    def list_audit(self, case_ref: str | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or limit < 1 or limit > 1000:
+            raise ValidationError("Audit limit must be between 1 and 1000.")
+        with self._session() as connection:
+            if case_ref:
+                case = self._require_case(connection, case_ref)
+                rows = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY occurred_at DESC LIMIT ?", (case["id"], limit)).fetchall()
+            else:
+                rows = connection.execute("SELECT * FROM audit_log ORDER BY occurred_at DESC LIMIT ?", (limit,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["details"] = json.loads(item.pop("details_json"))
+            result.append(item)
+        return result
+
+    def export_case(self, case_ref: str) -> dict[str, Any]:
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            case_id = case["id"]
+            subjects = connection.execute("SELECT * FROM subjects WHERE case_id = ? ORDER BY created_at", (case_id,)).fetchall()
+            relationships = connection.execute("SELECT * FROM relationships WHERE case_id = ? ORDER BY created_at", (case_id,)).fetchall()
+            events = connection.execute("SELECT * FROM case_events WHERE case_id = ? ORDER BY occurred_at", (case_id,)).fetchall()
+            notes = connection.execute("SELECT * FROM case_notes WHERE case_id = ? ORDER BY created_at", (case_id,)).fetchall()
+            evidence = connection.execute("SELECT * FROM evidence WHERE case_id = ? ORDER BY acquired_at", (case_id,)).fetchall()
+            evidence_data = []
+            for item in evidence:
+                entry = dict(item)
+                custody = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY occurred_at, recorded_at", (item["id"],)).fetchall()
+                entry["custody"] = [dict(c) for c in custody]
+                evidence_data.append(entry)
+            audit = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY occurred_at", (case_id,)).fetchall()
+        return {
+            "schema_version": 1,
+            "exported_at": utc_now(),
+            "case": dict(case),
+            "subjects": [dict(row) for row in subjects],
+            "relationships": [dict(row) for row in relationships],
+            "events": [dict(row) for row in events],
+            "notes": [dict(row) for row in notes],
+            "evidence": evidence_data,
+            "audit": [{**dict(row), "details": json.loads(row["details_json"])} for row in audit],
+        }

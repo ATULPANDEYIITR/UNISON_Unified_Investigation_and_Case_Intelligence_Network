@@ -1,10 +1,7 @@
-"""
-UNISON_Unified_Investigation_and_Case_Intelligence_Network
-"""
+"""Compatibility entry point for the UNISON Python CLI."""
 
-def main():
-    print("Project initialized successfully.")
+from unison.cli import main
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
