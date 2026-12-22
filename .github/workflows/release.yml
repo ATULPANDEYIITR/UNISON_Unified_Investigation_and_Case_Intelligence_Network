@@ -49,14 +49,16 @@ jobs:
           print(package_version)
           PY
           )"
-          if git cat-file -e "${RELEASE_SHA}^:pyproject.toml" 2>/dev/null; then
-            PREVIOUS_VERSION="$(git show "${RELEASE_SHA}^:pyproject.toml" | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["project"]["version"])')"
-          else
-            PREVIOUS_VERSION=""
-          fi
+          TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          if [ "$VERSION" = "$PREVIOUS_VERSION" ]; then
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          if git show-ref --tags --verify --quiet "refs/tags/${TAG}"; then
+            TAG_TARGET="$(git rev-list -n 1 "refs/tags/${TAG}")"
+            if git merge-base --is-ancestor "$TAG_TARGET" "$RELEASE_SHA"; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Existing release tag ${TAG} is not an ancestor of the tested commit." >&2
+              exit 1
+            fi
           else
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           fi
