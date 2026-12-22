@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 - 2026-12-22
+
+- Added SHA-256 hash-linked audit and per-evidence chain-of-custody records.
+- Added SQLite schema v1-to-v2 migration that backfills hashes in original insertion order without deleting audit or custody rows.
+- Added database triggers to reject audit/custody updates and deletes and to reject inserts that do not link to the current chain head.
+- Added `unison integrity` to verify audit and custody hash chains and report the first invalid record.
+- Changed audit and custody listings/exports to preserve recorded insertion order.
+- Added migration, tamper-detection, predecessor-enforcement, and CLI verification tests.
+
 ## 1.1.0 - 2026-12-22
 
 - Added consistent SQLite database backups using the SQLite online backup API.

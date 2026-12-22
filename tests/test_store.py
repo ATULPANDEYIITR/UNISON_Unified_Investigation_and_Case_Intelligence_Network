@@ -58,6 +58,7 @@ class CaseStoreTests(unittest.TestCase):
         custody = self.store.add_custody_entry(record["id"], "transferred", "custodian", notes="Secure handoff")
         self.assertEqual(custody["action"], "transferred")
         self.assertEqual(len(self.store.list_custody(record["id"])), 2)
+        self.assertTrue(self.store.verify_chains()["ok"])
         connection = sqlite3.connect(self.root / "unison.sqlite3")
         try:
             with self.assertRaises(sqlite3.IntegrityError):
@@ -91,7 +92,7 @@ class CaseStoreTests(unittest.TestCase):
         self.store.add_event(self.case["id"], "observation", "Device observed", location="Office")
         self.store.add_note(self.case["id"], "Initial note", author="tester")
         exported = self.store.export_case(self.case["id"])
-        self.assertEqual(exported["schema_version"], 1)
+        self.assertEqual(exported["schema_version"], 2)
         self.assertEqual(len(exported["subjects"]), 1)
         self.assertEqual(len(exported["events"]), 1)
         self.assertEqual(len(exported["notes"]), 1)
@@ -101,6 +102,117 @@ class CaseStoreTests(unittest.TestCase):
         store = CaseStore(":memory:")
         case = store.create_case("MEM-001", "In-memory case")
         self.assertEqual(store.get_case("MEM-001")["id"], case["id"])
+
+    def test_audit_and_custody_hash_chains_verify_after_writes(self) -> None:
+        source = self.root / "chain-evidence.txt"
+        source.write_text("chain evidence", encoding="utf-8")
+        evidence = self.store.add_evidence(self.case["id"], "Chain evidence", source, acquired_by="tester")
+        self.store.add_custody_entry(evidence["id"], "transferred", "custodian")
+        result = self.store.verify_chains()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["audit"]["entries"], 2)
+        self.assertEqual(result["custody"]["entries"], 2)
+        self.assertEqual(result["custody"]["evidence_chains"], 1)
+
+    def test_hash_chain_detects_audit_tampering(self) -> None:
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
+            connection.execute("DROP TRIGGER audit_log_no_update")
+            connection.execute(
+                "UPDATE audit_log SET action = 'tampered' WHERE id = "
+                "(SELECT id FROM audit_log ORDER BY rowid LIMIT 1)"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        result = self.store.verify_chains()
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["audit"]["ok"])
+        self.assertIsNotNone(result["audit"]["first_invalid_id"])
+
+    def test_hash_chain_detects_custody_tampering(self) -> None:
+        source = self.root / "custody-evidence.txt"
+        source.write_text("custody evidence", encoding="utf-8")
+        evidence = self.store.add_evidence(self.case["id"], "Custody evidence", source, acquired_by="tester")
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
+            connection.execute("DROP TRIGGER custody_no_update")
+            connection.execute(
+                "UPDATE custody_entries SET notes = 'tampered' WHERE evidence_id = ?",
+                (evidence["id"],),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        result = self.store.verify_chains()
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["custody"]["ok"])
+
+    def test_v1_database_migrates_without_losing_audit_or_custody(self) -> None:
+        legacy_path = self.root / "legacy-v1.sqlite3"
+        connection = sqlite3.connect(legacy_path)
+        try:
+            connection.executescript("""
+                CREATE TABLE audit_log (
+                    id TEXT PRIMARY KEY, case_id TEXT, actor TEXT NOT NULL, action TEXT NOT NULL,
+                    entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, details_json TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL
+                );
+                CREATE TABLE custody_entries (
+                    id TEXT PRIMARY KEY, evidence_id TEXT NOT NULL, action TEXT NOT NULL,
+                    actor TEXT NOT NULL, occurred_at TEXT NOT NULL, notes TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                );
+                INSERT INTO audit_log VALUES (
+                    'legacy-audit-1', NULL, 'legacy-user', 'case.created', 'case',
+                    'legacy-case', '{}', '2026-01-01T00:00:00Z'
+                );
+                INSERT INTO audit_log VALUES (
+                    'legacy-audit-2', NULL, 'legacy-user', 'case.status_changed', 'case',
+                    'legacy-case', '{"to":"closed"}', '2026-01-01T00:01:00Z'
+                );
+                INSERT INTO custody_entries VALUES (
+                    'legacy-custody-1', 'legacy-evidence', 'acquired', 'legacy-user',
+                    '2026-01-01T00:00:00Z', 'Initial registration', '2026-01-01T00:00:00Z'
+                );
+                INSERT INTO custody_entries VALUES (
+                    'legacy-custody-2', 'legacy-evidence', 'transferred', 'legacy-user',
+                    '2026-01-01T00:02:00Z', 'Legacy handoff', '2026-01-01T00:02:00Z'
+                );
+                PRAGMA user_version = 1;
+            """)
+        finally:
+            connection.close()
+
+        migrated = CaseStore(legacy_path)
+        result = migrated.verify_chains()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["audit"]["entries"], 2)
+        self.assertEqual(result["custody"]["entries"], 2)
+
+        connection = sqlite3.connect(legacy_path)
+        try:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM custody_entries").fetchone()[0], 2)
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE audit_log SET actor = 'blocked' WHERE id = 'legacy-audit-1'")
+            connection.rollback()
+        finally:
+            connection.close()
+
+    def test_hash_chain_triggers_reject_incorrect_predecessors(self) -> None:
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO audit_log "
+                    "(id,case_id,actor,action,entity_type,entity_id,details_json,occurred_at,previous_hash,entry_hash) "
+                    "VALUES ('bad-chain-entry',NULL,'tester','tamper','test','test','{}','2026-01-01T00:00:00Z','wrong','bad')"
+                )
+            connection.rollback()
+        finally:
+            connection.close()
 
     def test_database_backup_is_consistent_and_never_overwrites(self) -> None:
         target = self.root / "backups" / "unison-copy.sqlite3"

@@ -114,6 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("case_ref", nargs="?")
     audit.add_argument("--limit", type=int, default=100)
 
+    commands.add_parser("integrity", help="Verify audit and custody hash chains.")
+
     export = commands.add_parser("export", help="Export a complete case record as JSON.")
     export.add_argument("case_ref")
     export.add_argument("--output", help="New file path. Existing files are never overwritten.")
@@ -186,6 +188,10 @@ def run(args: argparse.Namespace) -> int:
         _emit(store.add_note(args.case_ref, args.body, author=actor))
     elif args.command == "audit":
         _emit(store.list_audit(args.case_ref, limit=args.limit))
+    elif args.command == "integrity":
+        result = store.verify_chains()
+        _emit(result)
+        return 0 if result["ok"] else 2
     elif args.command == "export":
         data = store.export_case(args.case_ref)
         rendered = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)

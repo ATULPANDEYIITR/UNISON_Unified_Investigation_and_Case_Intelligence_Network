@@ -57,3 +57,21 @@
 UNISON 1.1.0 is a local-first CLI application. It has no web server or hosted endpoint, so there is no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
 
 This version is suitable for software evaluation and controlled demonstrations with synthetic or non-sensitive data. It does not provide authenticated users, role-based access control, database encryption, immutable external audit storage, certified forensic acquisition, or legally validated chain of custody. Before handling real or regulated investigation records, those controls require an approved design, implementation, and independent review.
+
+
+## 1.2.0 audit and custody integrity hardening
+
+- [x] Added one SHA-256 hash chain for audit entries and a separate hash chain for each evidence item's custody entries.
+- [x] Added predecessor-link triggers to reject chain inserts that do not extend the current chain head.
+- [x] Retained append-only update/delete triggers for audit and custody records.
+- [x] Added schema v1-to-v2 migration that backfills existing rows in original insertion order without discarding case history.
+- [x] Added `unison integrity` to verify both hash-chain families and identify the first invalid row.
+- [x] Changed audit/custody list and export ordering to match recorded insertion order.
+- [x] Updated case export schema version to 2 and documented the migration and hash-chain limits.
+- [x] Added five additional Python tests for valid chains, tamper detection, migration preservation, and invalid predecessor rejection, plus a CLI integrity test.
+- [ ] Verify CI across Python 3.11, 3.12, 3.13, C++ and README smoke test.
+- [ ] Verify automated `v1.2.0` release and baseline backup tag workflow after successful CI.
+
+## Hash-chain security boundary
+
+The hashes make edits, removals, and reordering detectable while a trusted prior chain is retained. They do not prevent a person with unrestricted access from rewriting the whole local database and recomputing hashes. Independent tamper evidence requires external anchoring of chain heads in separately controlled storage. UNISON still does not authenticate operators or certify a legal chain of custody.

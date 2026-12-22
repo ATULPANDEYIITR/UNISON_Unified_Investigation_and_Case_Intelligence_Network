@@ -200,7 +200,9 @@ class CaseStore:
             actor TEXT NOT NULL,
             occurred_at TEXT NOT NULL,
             notes TEXT NOT NULL DEFAULT '',
-            recorded_at TEXT NOT NULL
+            recorded_at TEXT NOT NULL,
+            previous_hash TEXT NOT NULL DEFAULT 'GENESIS',
+            entry_hash TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_custody_evidence_time ON custody_entries(evidence_id, occurred_at);
         CREATE TABLE IF NOT EXISTS audit_log (
@@ -211,21 +213,15 @@ class CaseStore:
             entity_type TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             details_json TEXT NOT NULL,
-            occurred_at TEXT NOT NULL
+            occurred_at TEXT NOT NULL,
+            previous_hash TEXT NOT NULL DEFAULT 'GENESIS',
+            entry_hash TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_audit_case_time ON audit_log(case_id, occurred_at);
-        CREATE TRIGGER IF NOT EXISTS audit_log_no_update
-        BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
-        CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
-        BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
-        CREATE TRIGGER IF NOT EXISTS custody_no_update
-        BEFORE UPDATE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END;
-        CREATE TRIGGER IF NOT EXISTS custody_no_delete
-        BEFORE DELETE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END;
-        PRAGMA user_version = 1;
         """
         with self._session() as connection:
             connection.executescript(schema)
+        self._migrate_hash_chains()
         if not self._memory:
             try:
                 os.chmod(self.database, 0o600)
@@ -237,12 +233,176 @@ class CaseStore:
         return dict(row) if row is not None else None
 
     @staticmethod
+    def _chain_hash(payload: dict[str, Any]) -> str:
+        return hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _audit_payload(row: sqlite3.Row | dict[str, Any], previous_hash: str) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "case_id": row["case_id"],
+            "actor": row["actor"],
+            "action": row["action"],
+            "entity_type": row["entity_type"],
+            "entity_id": row["entity_id"],
+            "details_json": row["details_json"],
+            "occurred_at": row["occurred_at"],
+            "previous_hash": previous_hash,
+        }
+
+    @staticmethod
+    def _custody_payload(row: sqlite3.Row | dict[str, Any], previous_hash: str) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "evidence_id": row["evidence_id"],
+            "action": row["action"],
+            "actor": row["actor"],
+            "occurred_at": row["occurred_at"],
+            "notes": row["notes"],
+            "recorded_at": row["recorded_at"],
+            "previous_hash": previous_hash,
+        }
+
+    def _migrate_hash_chains(self) -> None:
+        """Migrate schema v1 audit and custody records to hash-linked schema v2."""
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version > 2:
+                raise ValidationError(
+                    f"Database schema version {version} is newer than this UNISON version supports."
+                )
+
+            audit_columns = {row["name"] for row in connection.execute("PRAGMA table_info(audit_log)")}
+            custody_columns = {row["name"] for row in connection.execute("PRAGMA table_info(custody_entries)")}
+            changed = (
+                version < 2
+                or not {"previous_hash", "entry_hash"}.issubset(audit_columns)
+                or not {"previous_hash", "entry_hash"}.issubset(custody_columns)
+            )
+            if changed:
+                connection.execute("DROP TRIGGER IF EXISTS audit_log_no_update")
+                connection.execute("DROP TRIGGER IF EXISTS audit_log_no_delete")
+                connection.execute("DROP TRIGGER IF EXISTS custody_no_update")
+                connection.execute("DROP TRIGGER IF EXISTS custody_no_delete")
+                connection.execute("DROP TRIGGER IF EXISTS audit_log_chain_link")
+                connection.execute("DROP TRIGGER IF EXISTS custody_chain_link")
+
+                if "previous_hash" not in audit_columns:
+                    connection.execute("ALTER TABLE audit_log ADD COLUMN previous_hash TEXT NOT NULL DEFAULT 'GENESIS'")
+                if "entry_hash" not in audit_columns:
+                    connection.execute("ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
+                if "previous_hash" not in custody_columns:
+                    connection.execute("ALTER TABLE custody_entries ADD COLUMN previous_hash TEXT NOT NULL DEFAULT 'GENESIS'")
+                if "entry_hash" not in custody_columns:
+                    connection.execute("ALTER TABLE custody_entries ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
+
+                previous = "GENESIS"
+                audit_rows = connection.execute("SELECT * FROM audit_log ORDER BY rowid").fetchall()
+                for row in audit_rows:
+                    digest = self._chain_hash(self._audit_payload(row, previous))
+                    if row["previous_hash"] != previous or row["entry_hash"] != digest:
+                        connection.execute(
+                            "UPDATE audit_log SET previous_hash = ?, entry_hash = ? WHERE id = ?",
+                            (previous, digest, row["id"]),
+                        )
+                    previous = digest
+
+                custody_previous: dict[str, str] = {}
+                custody_rows = connection.execute("SELECT * FROM custody_entries ORDER BY rowid").fetchall()
+                for row in custody_rows:
+                    previous = custody_previous.get(row["evidence_id"], "GENESIS")
+                    digest = self._chain_hash(self._custody_payload(row, previous))
+                    if row["previous_hash"] != previous or row["entry_hash"] != digest:
+                        connection.execute(
+                            "UPDATE custody_entries SET previous_hash = ?, entry_hash = ? WHERE id = ?",
+                            (previous, digest, row["id"]),
+                        )
+                    custody_previous[row["evidence_id"]] = digest
+
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS custody_no_update BEFORE UPDATE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS custody_no_delete BEFORE DELETE ON custody_entries BEGIN SELECT RAISE(ABORT, 'custody history is append-only'); END"
+            )
+            connection.execute("""
+                CREATE TRIGGER IF NOT EXISTS audit_log_chain_link
+                BEFORE INSERT ON audit_log
+                WHEN NEW.previous_hash <> COALESCE(
+                    (SELECT entry_hash FROM audit_log ORDER BY rowid DESC LIMIT 1), 'GENESIS'
+                )
+                BEGIN SELECT RAISE(ABORT, 'audit hash chain predecessor mismatch'); END
+            """)
+            connection.execute("""
+                CREATE TRIGGER IF NOT EXISTS custody_chain_link
+                BEFORE INSERT ON custody_entries
+                WHEN NEW.previous_hash <> COALESCE(
+                    (SELECT entry_hash FROM custody_entries WHERE evidence_id = NEW.evidence_id ORDER BY rowid DESC LIMIT 1),
+                    'GENESIS'
+                )
+                BEGIN SELECT RAISE(ABORT, 'custody hash chain predecessor mismatch'); END
+            """)
+            connection.execute("PRAGMA user_version = 2")
+
+    @staticmethod
     def _audit(connection: sqlite3.Connection, *, case_id: str | None, actor: str,
                action: str, entity_type: str, entity_id: str, details: dict[str, Any] | None = None) -> None:
+        record_id = _new_id()
+        details_json = _json(details or {})
+        occurred_at = utc_now()
+        previous_row = connection.execute(
+            "SELECT entry_hash FROM audit_log ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        previous_hash = previous_row["entry_hash"] if previous_row else "GENESIS"
+        payload = {
+            "id": record_id,
+            "case_id": case_id,
+            "actor": actor,
+            "action": action,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "details_json": details_json,
+            "occurred_at": occurred_at,
+            "previous_hash": previous_hash,
+        }
+        entry_hash = CaseStore._chain_hash(payload)
         connection.execute(
-            "INSERT INTO audit_log(id,case_id,actor,action,entity_type,entity_id,details_json,occurred_at) VALUES(?,?,?,?,?,?,?,?)",
-            (_new_id(), case_id, actor, action, entity_type, entity_id, _json(details or {}), utc_now()),
+            "INSERT INTO audit_log(id,case_id,actor,action,entity_type,entity_id,details_json,occurred_at,previous_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (record_id, case_id, actor, action, entity_type, entity_id, details_json, occurred_at, previous_hash, entry_hash),
         )
+
+    @staticmethod
+    def _append_custody(connection: sqlite3.Connection, *, evidence_id: str, action: str,
+                        actor: str, occurred_at: str, notes: str, recorded_at: str) -> str:
+        record_id = _new_id()
+        previous_row = connection.execute(
+            "SELECT entry_hash FROM custody_entries WHERE evidence_id = ? ORDER BY rowid DESC LIMIT 1",
+            (evidence_id,),
+        ).fetchone()
+        previous_hash = previous_row["entry_hash"] if previous_row else "GENESIS"
+        payload = {
+            "id": record_id,
+            "evidence_id": evidence_id,
+            "action": action,
+            "actor": actor,
+            "occurred_at": occurred_at,
+            "notes": notes,
+            "recorded_at": recorded_at,
+            "previous_hash": previous_hash,
+        }
+        entry_hash = CaseStore._chain_hash(payload)
+        connection.execute(
+            "INSERT INTO custody_entries(id,evidence_id,action,actor,occurred_at,notes,recorded_at,previous_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?,?)",
+            (record_id, evidence_id, action, actor, occurred_at, notes, recorded_at, previous_hash, entry_hash),
+        )
+        return record_id
 
     @staticmethod
     def _require_case(connection: sqlite3.Connection, case_ref: str) -> sqlite3.Row:
@@ -434,10 +594,9 @@ class CaseStore:
                 "INSERT INTO evidence(id,case_id,label,source_path,sha256,file_size,acquired_at,acquired_by,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (record_id, case["id"], label, resolved_path, digest, size, timestamp, acquired_by, notes, now),
             )
-            connection.execute(
-                "INSERT INTO custody_entries(id,evidence_id,action,actor,occurred_at,notes,recorded_at) VALUES(?,?,?,?,?,?,?)",
-                (_new_id(), record_id, "acquired", acquired_by, timestamp, "Initial registration", now),
-            )
+            self._append_custody(connection, evidence_id=record_id, action="acquired",
+                                  actor=acquired_by, occurred_at=timestamp,
+                                  notes="Initial registration", recorded_at=now)
             self._audit(connection, case_id=case["id"], actor=actor, action="evidence.registered",
                         entity_type="evidence", entity_id=record_id,
                         details={"sha256": digest, "file_size": size, "label": label})
@@ -461,8 +620,8 @@ class CaseStore:
             evidence = connection.execute("SELECT * FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
             if evidence is None:
                 raise NotFoundError(f"Evidence not found: {evidence_id}")
-            connection.execute("INSERT INTO custody_entries(id,evidence_id,action,actor,occurred_at,notes,recorded_at) VALUES(?,?,?,?,?,?,?)",
-                               (record_id, evidence_id, action, actor, timestamp, notes, now))
+            self._append_custody(connection, evidence_id=evidence_id, action=action,
+                                  actor=actor, occurred_at=timestamp, notes=notes, recorded_at=now)
             self._audit(connection, case_id=evidence["case_id"], actor=actor, action="evidence.custody_recorded",
                         entity_type="evidence", entity_id=evidence_id, details={"custody_entry_id": record_id, "action": action})
             row = connection.execute("SELECT * FROM custody_entries WHERE id = ?", (record_id,)).fetchone()
@@ -473,7 +632,7 @@ class CaseStore:
             exists = connection.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
             if exists is None:
                 raise NotFoundError(f"Evidence not found: {evidence_id}")
-            rows = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY occurred_at, recorded_at", (evidence_id,)).fetchall()
+            rows = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY rowid", (evidence_id,)).fetchall()
         return [dict(row) for row in rows]
 
     def verify_evidence(self, case_ref: str | None = None) -> list[dict[str, Any]]:
@@ -532,15 +691,57 @@ class CaseStore:
                 pass
             raise
 
+    def verify_chains(self) -> dict[str, Any]:
+        """Verify the audit chain and each evidence item's custody chain."""
+        with self._session() as connection:
+            audit_rows = connection.execute("SELECT * FROM audit_log ORDER BY rowid").fetchall()
+            custody_rows = connection.execute("SELECT * FROM custody_entries ORDER BY rowid").fetchall()
+
+        audit_previous = "GENESIS"
+        audit_invalid = None
+        for row in audit_rows:
+            expected = self._chain_hash(self._audit_payload(row, audit_previous))
+            if row["previous_hash"] != audit_previous or row["entry_hash"] != expected:
+                audit_invalid = row["id"]
+                break
+            audit_previous = expected
+
+        custody_previous: dict[str, str] = {}
+        custody_invalid = None
+        for row in custody_rows:
+            previous = custody_previous.get(row["evidence_id"], "GENESIS")
+            expected = self._chain_hash(self._custody_payload(row, previous))
+            if row["previous_hash"] != previous or row["entry_hash"] != expected:
+                custody_invalid = row["id"]
+                break
+            custody_previous[row["evidence_id"]] = expected
+
+        audit_result = {
+            "ok": audit_invalid is None,
+            "entries": len(audit_rows),
+            "first_invalid_id": audit_invalid,
+        }
+        custody_result = {
+            "ok": custody_invalid is None,
+            "entries": len(custody_rows),
+            "first_invalid_id": custody_invalid,
+            "evidence_chains": len(custody_previous),
+        }
+        return {
+            "ok": audit_result["ok"] and custody_result["ok"],
+            "audit": audit_result,
+            "custody": custody_result,
+        }
+
     def list_audit(self, case_ref: str | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValidationError("Audit limit must be between 1 and 1000.")
         with self._session() as connection:
             if case_ref:
                 case = self._require_case(connection, case_ref)
-                rows = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY occurred_at DESC LIMIT ?", (case["id"], limit)).fetchall()
+                rows = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY rowid DESC LIMIT ?", (case["id"], limit)).fetchall()
             else:
-                rows = connection.execute("SELECT * FROM audit_log ORDER BY occurred_at DESC LIMIT ?", (limit,)).fetchall()
+                rows = connection.execute("SELECT * FROM audit_log ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
         result = []
         for row in rows:
             item = dict(row)
@@ -563,9 +764,9 @@ class CaseStore:
                 custody = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY occurred_at, recorded_at", (item["id"],)).fetchall()
                 entry["custody"] = [dict(c) for c in custody]
                 evidence_data.append(entry)
-            audit = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY occurred_at", (case_id,)).fetchall()
+            audit = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY rowid", (case_id,)).fetchall()
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "exported_at": utc_now(),
             "case": dict(case),
             "subjects": [dict(row) for row in subjects],

@@ -31,6 +31,16 @@ class CLITests(unittest.TestCase):
             self.assertEqual(main(["--db", database, "backup", "--output", str(output)]), 0)
             self.assertTrue(output.is_file())
 
+    def test_integrity_command(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "integrity.sqlite3")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["--db", database, "case", "create", "--number", "INT-001",
+                                       "--title", "Integrity test"]), 0)
+                self.assertEqual(main(["--db", database, "integrity"]), 0)
+            self.assertIn('"ok": true', output.getvalue())
+
     def test_invalid_command_data_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             error = io.StringIO()

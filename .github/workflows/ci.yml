@@ -81,6 +81,7 @@ jobs:
           unison evidence verify CI-README-001
           unison evidence custody-list "$EVIDENCE_ID"
           unison audit CI-README-001
+          unison integrity > "$RUN_DIR/integrity.json"
           unison case status CI-README-001 in_progress
           unison case list --status in_progress
 
@@ -101,12 +102,17 @@ jobs:
 
           root = Path(sys.argv[1])
           exported = json.loads((root / "case-export.json").read_text(encoding="utf-8"))
+          integrity = json.loads((root / "integrity.json").read_text(encoding="utf-8"))
+          assert integrity["ok"] is True
+          assert exported["schema_version"] == 2
           assert exported["case"]["case_number"] == "CI-README-001"
           assert len(exported["subjects"]) == 2
           assert len(exported["relationships"]) == 1
           assert len(exported["events"]) == 1
           assert len(exported["evidence"]) == 1
           assert len(exported["evidence"][0]["custody"]) == 2
+          assert all(len(entry["entry_hash"]) == 64 for entry in exported["audit"])
+          assert all(len(entry["entry_hash"]) == 64 for entry in exported["evidence"][0]["custody"])
 
           connection = sqlite3.connect(root / "database-backup.sqlite3")
           try:

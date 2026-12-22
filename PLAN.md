@@ -26,6 +26,8 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Verify all 15 Python tests pass on Python 3.11, 3.12, and 3.13, and both CTest checks pass.
 - [x] Create and verify the `backup-before-agent` annotated tag against the original baseline commit.
 - [x] Publish and verify the `v1.1.0` tag and GitHub release against the CI-tested commit.
+- [ ] Pass the new hash-chain and schema migration tests across the CI matrix.
+- [ ] Publish and verify the `v1.2.0` release against the new CI-tested commit.
 - [ ] Perform a separate interactive clone inside the current container. DNS resolution for `github.com` is unavailable; the equivalent clean GitHub Actions checkout and installation/build/test run passed.
 
 ## Prioritized milestones

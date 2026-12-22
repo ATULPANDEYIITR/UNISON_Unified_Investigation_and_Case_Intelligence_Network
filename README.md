@@ -108,7 +108,10 @@ Append a custody event and verify registered evidence:
 unison evidence custody EVIDENCE_ID --action transferred --notes "Recorded handoff"
 unison evidence custody-list EVIDENCE_ID
 unison evidence verify UN-2026-001
+unison integrity
 ```
+
+The integrity command verifies the global audit hash chain and each evidence item's separate custody chain. A broken chain returns exit code `2` and identifies the first invalid record. Hash chains make unauthorized edits detectable when the original chain is intact, but a user with unrestricted database and application access could rewrite the entire local database and recompute its hashes. External hash anchoring and protected storage are required for stronger independent assurance.
 
 A failed verification returns exit code `2`. A missing or inaccessible source file is reported as a failed check.
 
