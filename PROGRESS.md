@@ -31,6 +31,8 @@
 - [x] Latest application CI run **51084753493** passed on commit `aa77e1ffd705de71b8d855405f928637de28b6c3`.
 - [x] Python 3.11, 3.12, and 3.13 each passed package installation, Ruff, all 15 Python tests, and compileall.
 - [x] C++17 job passed CMake configure, build, and both CTest checks.
+- [x] Final main-branch CI run **51085430318** passed on commit `00571a67e68dfa670f5d7d8fe2e543bede1ef72d`, including the README quick-start smoke job.
+- [x] README smoke job passed end-to-end: install, case creation, subject linking, timeline, note, evidence registration and verification, custody, audit, JSON export, SQLite backup, and no-overwrite check.
 - [x] Release workflow run **51084867032** completed successfully.
 - [x] Release workflow checked out the exact CI-tested commit, validated all three version declarations, created/verified the baseline tag, and published the version tag and GitHub release.
 - [x] A clean GitHub Actions checkout of the exact remote commit was used for installation, lint, tests, Python compilation, native build, and native tests.

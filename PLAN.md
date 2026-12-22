@@ -22,6 +22,7 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Document architecture, configuration, safe use, limitations, troubleshooting, and backup handling.
 - [x] Automate baseline backup tagging and semantic-version release publication after successful main-branch CI.
 - [x] Verify the clean remote checkout, package installation, test suite, and native build through GitHub Actions.
+- [x] Run an end-to-end README quick-start smoke test using temporary synthetic case and evidence data.
 - [x] Verify all 15 Python tests pass on Python 3.11, 3.12, and 3.13, and both CTest checks pass.
 - [x] Create and verify the `backup-before-agent` annotated tag against the original baseline commit.
 - [x] Publish and verify the `v1.1.0` tag and GitHub release against the CI-tested commit.
