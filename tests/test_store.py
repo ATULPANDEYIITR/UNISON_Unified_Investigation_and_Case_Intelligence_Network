@@ -198,7 +198,7 @@ class CaseStoreTests(unittest.TestCase):
 
         connection = sqlite3.connect(legacy_path)
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0], 2)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM custody_entries").fetchone()[0], 2)
             with self.assertRaises(sqlite3.IntegrityError):
@@ -414,12 +414,36 @@ class CaseStoreTests(unittest.TestCase):
         self.assertTrue(all("password_hash" not in item for item in listed))
 
     def test_failed_login_counter_and_temporary_lockout(self) -> None:
-        self.store.bootstrap_admin("lock-admin", "Lockout test password 2026!")
-        with self.assertRaises(AuthenticationError):
-            self.store.authenticate_user("lock-admin", "wrong password")
+        password = "Lockout test password 2026!"
+        self.store.bootstrap_admin("lock-admin", password)
+        for _ in range(5):
+            with self.assertRaises(AuthenticationError):
+                self.store.authenticate_user("lock-admin", "wrong password")
         users = self.store.list_users(actor="lock-admin")
         locked_user = next(item for item in users if item["username"] == "lock-admin")
-        self.assertEqual(locked_user["failed_attempts"], 1)
+        self.assertEqual(locked_user["failed_attempts"], 5)
+        self.assertTrue(locked_user["locked_until"])
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_user("lock-admin", password)
+
+    def test_anchor_rejects_malformed_nested_metadata(self) -> None:
+        manifest = self.store.make_anchor_manifest()
+        malformed = {**manifest, "audit": "not-an-object"}
+        payload = {key: value for key, value in malformed.items() if key != "anchor_sha256"}
+        malformed["anchor_sha256"] = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(
+            self.store.verify_anchor_manifest(malformed)["reason"],
+            "invalid_anchor_structure",
+        )
+
+    def test_password_and_database_passphrase_reject_nul(self) -> None:
+        with self.assertRaises(ValidationError):
+            self.store.bootstrap_admin("nul-admin", "Valid password prefix\x00suffix")
+        from unison.crypto import EncryptionError, _validate_passphrase
+        with self.assertRaises(EncryptionError):
+            _validate_passphrase("Valid passphrase\x00suffix")
 
     def test_audit_anchor_accepts_appends_and_detects_prefix_tampering(self) -> None:
         self.store.add_event(self.case["id"], "observation", "Before the checkpoint")
