@@ -94,7 +94,7 @@ class AuthorizationError(UNISONError):
 
 
 def _password_hash(password: str) -> str:
-    if not isinstance(password, str) or not 12 <= len(password) <= 1024 or "\\x00" in password:
+    if not isinstance(password, str) or not 12 <= len(password) <= 1024 or "\x00" in password:
         raise ValidationError("Password must contain 12–1024 characters and no NUL characters.")
     salt = os.urandom(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS, dklen=32)
@@ -1226,6 +1226,26 @@ class CaseStore:
             CaseStore._audit(
                 connection, case_id=None, actor=principal["username"],
                 action="auth.password_changed", entity_type="user", entity_id=principal["id"],
+            )
+
+    def set_authenticated_password(self, principal: dict[str, Any], new_password: str) -> None:
+        encoded = _password_hash(new_password)
+        now = utc_now()
+        with self._session() as connection:
+            user = connection.execute(
+                "SELECT * FROM users WHERE id = ? AND is_active = 1",
+                (principal.get("id"),),
+            ).fetchone()
+            if user is None or user["username"] != principal.get("username"):
+                raise AuthenticationError("Authenticated operator account is no longer active.")
+            connection.execute(
+                "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = '', updated_at = ? "
+                "WHERE id = ?",
+                (encoded, now, user["id"]),
+            )
+            CaseStore._audit(
+                connection, case_id=None, actor=user["username"],
+                action="auth.password_changed", entity_type="user", entity_id=user["id"],
             )
 
     def make_anchor_manifest(self) -> dict[str, Any]:
