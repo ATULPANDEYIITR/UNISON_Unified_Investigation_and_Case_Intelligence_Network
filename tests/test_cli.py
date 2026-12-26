@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from unison.cli import main
@@ -90,6 +92,75 @@ class CLITests(unittest.TestCase):
 
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(["--db", database, "doctor", "--quiet"]), 0)
+
+    def test_cli_operator_bootstrap_authentication_and_rbac(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "authenticated.sqlite3")
+            admin_password = "Administrator password 2026!"
+            analyst_password = "Analyst password 2026!"
+
+            with patch.dict(os.environ, {"UNISON_AUTH_PASSWORD": admin_password}, clear=False):
+                self.assertEqual(main([
+                    "--db", database, "auth", "bootstrap", "--admin-username", "root-admin",
+                ]), 0)
+
+            with patch.dict(os.environ, {
+                "UNISON_AUTH_PASSWORD": admin_password,
+                "UNISON_NEW_AUTH_PASSWORD": analyst_password,
+            }, clear=False):
+                self.assertEqual(main([
+                    "--db", database, "--username", "root-admin",
+                    "auth", "add-user", "case-analyst", "--role", "analyst",
+                ]), 0)
+
+            with patch.dict(os.environ, {"UNISON_AUTH_PASSWORD": analyst_password}, clear=False):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    result = main([
+                        "--db", database, "--username", "case-analyst", "case", "create",
+                        "--number", "AUTH-001", "--title", "Unauthorized write",
+                    ])
+                self.assertEqual(result, 2)
+                self.assertIn("does not have permission", error.getvalue())
+
+            with patch.dict(os.environ, {"UNISON_AUTH_PASSWORD": admin_password}, clear=False):
+                self.assertEqual(main([
+                    "--db", database, "--username", "root-admin", "case", "create",
+                    "--number", "AUTH-002", "--title", "Authorized write",
+                ]), 0)
+
+    def test_cli_detached_anchor_create_and_verify(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "anchor.sqlite3")
+            anchor_path = Path(directory) / "external-checkpoint.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([
+                    "--db", database, "case", "create",
+                    "--number", "ANCH-001", "--title", "Anchor test",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "anchor", "create", "--output", str(anchor_path),
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "note", "add", "ANCH-001", "--body", "A post-anchor note",
+                ]), 0)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main([
+                    "--db", database, "anchor", "verify", "--input", str(anchor_path),
+                ]), 0)
+            self.assertIn('"anchor_is_valid_prefix"', output.getvalue())
+
+    def test_cli_crypto_init_requires_optional_cipher_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "encrypted.sqlite3")
+            from importlib.util import find_spec
+            if find_spec("sqlcipher3") is None:
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    with patch.dict(os.environ, {"UNISON_DB_PASSPHRASE": "Long database passphrase 2026!"}, clear=False):
+                        self.assertEqual(main(["--db", database, "crypto", "init"]), 2)
+                self.assertIn("optional dependency", error.getvalue())
 
     def test_invalid_command_data_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
