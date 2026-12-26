@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import stat
 import uuid
@@ -886,17 +887,23 @@ class CaseStore:
     def backup(self, destination: str | os.PathLike[str]) -> dict[str, Any]:
         """Create a consistent SQLite snapshot without overwriting an existing file."""
         target = Path(destination).expanduser()
+        metadata_target = key_info_path(target)
         if not self._memory and target.resolve(strict=False) == Path(self.database).resolve(strict=False):
             raise ValidationError("Backup destination must differ from the active database.")
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if target.is_symlink() or target.exists():
-            raise ValidationError(f"Backup destination already exists: {target}")
+        if target.is_symlink() or target.exists() or metadata_target.exists() or metadata_target.is_symlink():
+            raise ValidationError(f"Backup destination or encryption metadata already exists: {target}")
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(target, flags, 0o600)
         os.close(descriptor)
         try:
             with self._session() as source:
-                destination_connection = sqlite3.connect(str(target), timeout=10.0)
+                if self._encrypted:
+                    if self._database_key is None:
+                        raise ValidationError("Encrypted database key is unavailable for backup.")
+                    destination_connection = open_encrypted_database(target, self._database_key)
+                else:
+                    destination_connection = sqlite3.connect(str(target), timeout=10.0)
                 try:
                     source.backup(destination_connection)
                     integrity = destination_connection.execute("PRAGMA integrity_check").fetchone()
@@ -904,18 +911,38 @@ class CaseStore:
                         raise sqlite3.DatabaseError("Backup integrity check failed.")
                 finally:
                     destination_connection.close()
+            if self._encrypted:
+                copy_key_info(self.database, target)
             try:
                 os.chmod(target, 0o600)
             except OSError:
                 pass
             digest, size, resolved = self._hash_file(target)
-            return {"path": resolved, "file_size": size, "sha256": digest, "integrity": "ok"}
+            return {
+                "path": resolved,
+                "file_size": size,
+                "sha256": digest,
+                "integrity": "ok",
+                "encrypted": self._encrypted,
+            }
         except Exception:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
+            for candidate in (target, Path(f"{target}-wal"), Path(f"{target}-shm"), metadata_target):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
+
+    def create_encrypted_copy(
+        self, destination: str | os.PathLike[str], new_passphrase: str
+    ) -> dict[str, Any]:
+        """Create an encrypted copy or rekeyed copy without modifying the active database."""
+        try:
+            return encrypt_database_copy(
+                self.database, destination, new_passphrase, source_key=self._database_key
+            )
+        except EncryptionError as exc:
+            raise ValidationError(str(exc)) from exc
 
     def verify_chains(self) -> dict[str, Any]:
         """Verify the audit chain and each evidence item's custody chain."""
@@ -1340,12 +1367,19 @@ class CaseStore:
             foreign_keys_enabled = bool(connection.execute("PRAGMA foreign_keys").fetchone()[0])
             foreign_key_violations = connection.execute("PRAGMA foreign_key_check").fetchall()
             journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            user_count = int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
 
         chains = self.verify_chains()
         checks: dict[str, bool] = {
             "sqlite_quick_check": bool(quick_check_rows) and all(row[0] == "ok" for row in quick_check_rows),
-            "schema_version_supported": schema_version == 2,
+            "schema_version_supported": schema_version == 3,
             "foreign_keys_enabled": foreign_keys_enabled,
+            "authentication_configured": (
+                user_count > 0 or os.environ.get("UNISON_REQUIRE_AUTH", "").lower() not in {"1", "true", "yes"}
+            ),
+            "encryption_configured": (
+                self._encrypted or os.environ.get("UNISON_REQUIRE_ENCRYPTION", "").lower() not in {"1", "true", "yes"}
+            ),
             "foreign_key_consistency": not foreign_key_violations,
             "audit_chain": chains["audit"]["ok"],
             "custody_chains": chains["custody"]["ok"],
@@ -1365,6 +1399,8 @@ class CaseStore:
         return {
             "ok": all(checks.values()),
             "database_kind": "memory" if self._memory else "local_file",
+            "database_encrypted": self._encrypted,
+            "operator_accounts": user_count,
             "database_size_bytes": database_size,
             "journal_mode": journal_mode,
             "schema_version": schema_version,
