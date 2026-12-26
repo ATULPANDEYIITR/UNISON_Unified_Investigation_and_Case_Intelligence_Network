@@ -27,7 +27,7 @@ class EncryptedDatabaseTests(unittest.TestCase):
         case = store.create_case("ENC-001", "Encrypted database case", actor="admin")
         self.assertTrue(store.health_check()["ok"])
         self.assertTrue(store.health_check()["database_encrypted"])
-        self.assertNotEqual(database.read_bytes()[:16], b"SQLite format 3\\x00")
+        self.assertNotEqual(database.read_bytes()[:16], b"SQLite format 3\x00")
 
         with self.assertRaises(ValidationError):
             CaseStore(database, encryption_passphrase="Incorrect passphrase 2026!")
