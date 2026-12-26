@@ -200,9 +200,7 @@ def _write_export(path: str, content: str) -> None:
 
 def _secret(prompt: str, env_name: str, *, confirm: bool = False) -> str:
     value = os.environ.get(env_name)
-    if value is not None:
-        if not value:
-            raise ValidationError(f"{env_name} cannot be empty.")
+    if value:
         return value
     first = getpass.getpass(prompt)
     if confirm:
@@ -263,6 +261,13 @@ def _authenticate_command(args: argparse.Namespace, store: CaseStore) -> tuple[s
         if users_exist:
             raise AuthorizationError("Operator accounts have already been initialized.")
         return args.admin_username, None
+
+    if args.command == "auth" and args.auth_command == "password":
+        if not users_exist or not args.username:
+            raise AuthenticationError("An authenticated operator account is required.")
+        current_password = _secret("Current operator password: ", "UNISON_AUTH_PASSWORD")
+        principal = store.authenticate_user(args.username, current_password)
+        return principal["username"], principal
 
     if not users_exist:
         if require_auth:
@@ -333,9 +338,10 @@ def run(args: argparse.Namespace) -> int:
         elif args.auth_command == "enable-user":
             _emit(store.set_user_active(args.target_username, True, actor=actor))
         elif args.auth_command == "password":
-            current_password = _secret("Current operator password: ", "UNISON_AUTH_PASSWORD")
             new_password = _secret("New operator password: ", "UNISON_NEW_AUTH_PASSWORD", confirm=True)
-            store.change_password(actor, current_password, new_password)
+            if principal is None:
+                raise AuthenticationError("An authenticated operator account is required.")
+            store.set_authenticated_password(principal, new_password)
             _emit({"username": actor, "status": "password_changed"})
     elif args.command == "case":
         if args.case_command == "create":
@@ -435,7 +441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return run(args)
-    except (UNISONError, OSError, sqlite3.Error) as exc:
+    except (UNISONError, EncryptionError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
