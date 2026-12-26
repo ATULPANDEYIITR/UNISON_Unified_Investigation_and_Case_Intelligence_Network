@@ -1296,6 +1296,14 @@ class CaseStore:
         """Verify that a saved checkpoint is a valid prefix of the current local chains."""
         if not isinstance(manifest, dict) or manifest.get("format") != "unison-audit-anchor-v1":
             return {"ok": False, "reason": "unsupported_anchor_format"}
+        if manifest.get("schema_version") != 3:
+            return {"ok": False, "reason": "unsupported_anchor_schema"}
+        if not isinstance(manifest.get("database_id"), str) or not manifest["database_id"]:
+            return {"ok": False, "reason": "invalid_database_identity"}
+        audit_checkpoint = manifest.get("audit")
+        custody_checkpoint = manifest.get("custody")
+        if not isinstance(audit_checkpoint, dict) or not isinstance(custody_checkpoint, dict):
+            return {"ok": False, "reason": "invalid_anchor_structure"}
         supplied_digest = manifest.get("anchor_sha256")
         payload = {key: value for key, value in manifest.items() if key != "anchor_sha256"}
         expected_digest = hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
@@ -1314,7 +1322,7 @@ class CaseStore:
 
         audit_previous = "GENESIS"
         audit_prefix_head = "GENESIS"
-        audit_limit = manifest.get("audit", {}).get("entries")
+        audit_limit = audit_checkpoint.get("entries")
         if isinstance(audit_limit, bool) or not isinstance(audit_limit, int) or audit_limit < 0:
             return {"ok": False, "reason": "invalid_audit_checkpoint"}
         if len(audit_rows) < audit_limit:
@@ -1326,7 +1334,7 @@ class CaseStore:
             audit_previous = digest
             if index + 1 == audit_limit:
                 audit_prefix_head = digest
-        if audit_prefix_head != manifest.get("audit", {}).get("head"):
+        if audit_prefix_head != audit_checkpoint.get("head"):
             return {"ok": False, "reason": "audit_checkpoint_mismatch"}
 
         custody_state: dict[str, dict[str, Any]] = {}
@@ -1339,9 +1347,7 @@ class CaseStore:
             state["entries"] += 1
             state["head"] = digest
 
-        checkpoints = manifest.get("custody")
-        if not isinstance(checkpoints, dict):
-            return {"ok": False, "reason": "invalid_custody_checkpoint"}
+        checkpoints = custody_checkpoint
         for evidence_id, checkpoint in checkpoints.items():
             if not isinstance(checkpoint, dict):
                 return {"ok": False, "reason": "invalid_custody_checkpoint"}
