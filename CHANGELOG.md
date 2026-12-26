@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 - 2026-12-26
+
+- Added local operator accounts with administrator, investigator, analyst, auditor, and viewer roles.
+- Added PBKDF2-HMAC-SHA256 password hashing, per-account salts, five-failure/15-minute lockout, password rotation, and CLI permission checks.
+- Added optional SQLCipher database creation, plaintext-to-encrypted copies, encrypted backups, and rekeyed copies using scrypt-derived keys and .keyinfo metadata.
+- Added detached hash-only audit/custody checkpoints and prefix verification for externally stored manifests.
+- Required SQLCipher and authenticated operators in the hardened container profile; extended CI to exercise encrypted authenticated startup.
+- Added tests for role denial, account lockout, encrypted database conversion, backup/rekey, and audit checkpoint integrity.
+
 ## 1.4.0 - 2026-12-26
 
 - Added `unison doctor` operational checks for SQLite consistency, schema compatibility, foreign keys, POSIX database permissions where available, and audit/custody hash chains.
