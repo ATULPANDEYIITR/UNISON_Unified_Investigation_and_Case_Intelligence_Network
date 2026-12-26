@@ -128,6 +128,22 @@ class CLITests(unittest.TestCase):
                     "--db", database, "--username", "root-admin", "case", "create",
                     "--number", "AUTH-002", "--title", "Authorized write",
                 ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "--username", "root-admin",
+                    "auth", "add-user", "case-viewer", "--role", "viewer",
+                ]), 0)
+
+            with patch.dict(os.environ, {
+                "UNISON_AUTH_PASSWORD": "A separate viewer password 2026!",
+            }, clear=False):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    result = main([
+                        "--db", database, "--username", "case-viewer",
+                        "case", "show", "AUTH-002",
+                    ])
+                self.assertEqual(result, 2)
+                self.assertIn("does not have permission", error.getvalue())
 
     def test_cli_detached_anchor_create_and_verify(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
