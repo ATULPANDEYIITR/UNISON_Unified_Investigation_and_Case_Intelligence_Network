@@ -7,7 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from unison.store import CaseStore, NotFoundError, ValidationError
+from unison.store import (
+    AuthenticationError,
+    AuthorizationError,
+    CaseStore,
+    NotFoundError,
+    ValidationError,
+)
 
 
 class CaseStoreTests(unittest.TestCase):
@@ -341,7 +347,7 @@ class CaseStoreTests(unittest.TestCase):
     def test_health_check_reports_database_and_hash_chain_status(self) -> None:
         result = self.store.health_check()
         self.assertTrue(result["ok"])
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertTrue(result["checks"]["sqlite_quick_check"])
         self.assertTrue(result["checks"]["foreign_keys_enabled"])
         self.assertTrue(result["checks"]["foreign_key_consistency"])
@@ -372,6 +378,76 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(report["counts"]["notes"], 1)
         self.assertEqual(report["subjects_by_kind"], {"organization": 1})
         self.assertNotIn("Private case note text", json.dumps(report))
+
+    def test_operator_bootstrap_authentication_and_role_permissions(self) -> None:
+        admin = self.store.bootstrap_admin("unison-admin", "An administrator password 2026!")
+        self.assertEqual(admin["role"], "administrator")
+        self.assertNotIn("password_hash", admin)
+
+        analyst = self.store.create_user(
+            "case-analyst", "An analyst password 2026!", "analyst", actor="unison-admin"
+        )
+        self.assertEqual(analyst["role"], "analyst")
+        principal = self.store.authenticate_user("case-analyst", "An analyst password 2026!")
+        self.store.authorize(principal, "case.read")
+        with self.assertRaises(AuthorizationError):
+            self.store.authorize(principal, "case.create")
+
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_user("case-analyst", "incorrect password")
+
+        admin_principal = self.store.authenticate_user("unison-admin", "An administrator password 2026!")
+        self.store.set_authenticated_password(admin_principal, "A replacement password 2026!")
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_user("unison-admin", "An administrator password 2026!")
+        self.assertEqual(
+            self.store.authenticate_user("unison-admin", "A replacement password 2026!")["role"],
+            "administrator",
+        )
+        with self.assertRaises(ValidationError):
+            self.store.set_user_active("unison-admin", False, actor="unison-admin")
+        with self.assertRaises(ValidationError):
+            self.store.set_user_role("unison-admin", "auditor", actor="unison-admin")
+
+        listed = self.store.list_users(actor="unison-admin")
+        self.assertEqual({item["username"] for item in listed}, {"unison-admin", "case-analyst"})
+        self.assertTrue(all("password_hash" not in item for item in listed))
+
+    def test_failed_login_counter_and_temporary_lockout(self) -> None:
+        self.store.bootstrap_admin("lock-admin", "Lockout test password 2026!")
+        with self.assertRaises(AuthenticationError):
+            self.store.authenticate_user("lock-admin", "wrong password")
+        users = self.store.list_users(actor="lock-admin")
+        locked_user = next(item for item in users if item["username"] == "lock-admin")
+        self.assertEqual(locked_user["failed_attempts"], 1)
+
+    def test_audit_anchor_accepts_appends_and_detects_prefix_tampering(self) -> None:
+        self.store.add_event(self.case["id"], "observation", "Before the checkpoint")
+        manifest = self.store.make_anchor_manifest()
+        self.assertTrue(self.store.verify_anchor_manifest(manifest)["ok"])
+
+        self.store.add_note(self.case["id"], "Appended after the checkpoint", author="tester")
+        extended = self.store.verify_anchor_manifest(manifest)
+        self.assertTrue(extended["ok"])
+        self.assertGreater(extended["current_audit_entries"], extended["anchored_audit_entries"])
+
+        corrupted = dict(manifest)
+        corrupted["anchor_sha256"] = "0" * 64
+        self.assertEqual(self.store.verify_anchor_manifest(corrupted)["reason"], "anchor_digest_invalid")
+
+    def test_audit_anchor_detects_database_rewrite(self) -> None:
+        manifest = self.store.make_anchor_manifest()
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
+            connection.execute("DROP TRIGGER audit_log_no_update")
+            connection.execute("UPDATE audit_log SET action = 'rewritten' WHERE id = "
+                               "(SELECT id FROM audit_log ORDER BY rowid LIMIT 1)")
+            connection.commit()
+        finally:
+            connection.close()
+        result = self.store.verify_anchor_manifest(manifest)
+        self.assertFalse(result["ok"])
+        self.assertIn(result["reason"], {"audit_chain_invalid", "audit_checkpoint_mismatch"})
 
     def test_unknown_case_raises(self) -> None:
         with self.assertRaises(NotFoundError):
