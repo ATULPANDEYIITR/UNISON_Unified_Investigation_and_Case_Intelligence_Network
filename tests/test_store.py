@@ -317,8 +317,6 @@ class CaseStoreTests(unittest.TestCase):
             connection.rollback()
         finally:
             connection.close()
-        finally:
-            connection.close()
 
     def test_export_preserves_custody_append_order(self) -> None:
         source = self.root / "backdated-custody.txt"
