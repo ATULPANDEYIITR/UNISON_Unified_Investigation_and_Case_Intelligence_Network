@@ -66,10 +66,18 @@
 - [x] Added Docker build and read-only runtime smoke checks to CI.
 - [ ] Latest pull-request CI validation pending.
 
+## 1.5.0 operator security and encrypted storage
+
+- [x] Added local operator accounts with administrator, investigator, analyst, auditor, and viewer roles.
+- [x] Added PBKDF2-HMAC-SHA256 password hashes with per-account salts, 600,000 iterations, five-failure/15-minute lockout, and password rotation.
+- [x] Added CLI permission checks for case, subject, timeline, evidence, audit, backup, health, anchor, and account-management commands.
+- [x] Added optional SQLCipher database encryption with scrypt-derived keys and a separate non-secret .keyinfo sidecar.
+- [x] Added encrypted backups and copy-based rekeying; conversion and rekey do not alter the original database.
+- [x] Added detached audit/custody checkpoints and validation of checkpoint prefixes against current chains.
+- [x] Required encryption and operator authentication in the hardened container profile.
+- [x] Added automated tests for account bootstrap, denied role actions, login lockout, malformed/tampered anchors, encrypted conversion, backups, and rekeying.
+- [ ] Final 1.5.0 CI run and recovery/key-restoration checks pending.
+
 ## Deployment and security boundary
 
-UNISON 1.2.0 is a local-first CLI application; it has no web server or hosted endpoint and therefore no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
-
-Hash chains detect record edits, deletion, and reordering when a trusted prior chain is retained. They do not prevent a person with unrestricted database access from rewriting the full local database and recomputing the hashes. Independent tamper evidence requires external chain-head anchoring in separately controlled storage.
-
-This release remains a single-operator application. It does not provide authenticated users, role-based access control, database encryption, certified forensic acquisition, or legally validated chain of custody. It is intended for software evaluation and synthetic/non-sensitive demonstrations until those controls receive an approved design, implementation, and independent review.
+UNISON remains a local CLI with no HTTP server. Local identities and role permissions are checked by the application; they do not protect against a person who controls the database file, service account, or host. SQLCipher is optional in the compatibility profile and required in the secured container profile. Detached hash checkpoints only provide a separate trust boundary when copied to separately administered immutable storage. They are not digital signatures or remote timestamps. The application is still not a certified forensic acquisition or legally validated chain-of-custody system.
