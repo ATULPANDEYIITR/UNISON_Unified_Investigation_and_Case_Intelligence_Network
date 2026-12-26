@@ -219,7 +219,7 @@ def _open_store(database: str) -> CaseStore:
 
 def _permission_for(args: argparse.Namespace) -> str | None:
     if args.command == "case":
-        return {"create": "case.create", "list": "case.read", "show": "case.read",
+        return {"create": "case.create", "list": "case.read", "show": "case.export",
                 "status": "case.update"}.get(args.case_command)
     if args.command == "subject":
         return "subjects.write" if args.subject_command in {"add", "link"} else "subjects.read"
