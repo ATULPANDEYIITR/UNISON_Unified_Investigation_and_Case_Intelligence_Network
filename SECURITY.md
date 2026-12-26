@@ -14,6 +14,18 @@ UNISON is a local-first case-recording and evidence-integrity toolkit. The curre
 
 Do not use this release as the sole system of record for a real investigation or regulated evidentiary process. A production deployment requires a threat model, authenticated identity, authorization controls, encryption and key management, protected backups, monitoring, independent security review, and applicable legal and records-management approval.
 
+## Container deployment
+
+The provided container image runs as a non-root numeric user. The Compose configuration
+uses a read-only root filesystem, a dedicated writable data volume, dropped Linux
+capabilities, and `no-new-privileges`. It publishes no network ports because the
+application is a CLI and does not expose an HTTP service.
+
+These controls reduce the container's ambient privileges; they do not encrypt the
+database, isolate data from a Docker administrator, authenticate operators, or replace
+host-level patching, backup protection, access controls, and incident response. Do not
+mount sensitive evidence into the image or build context.
+
 ## Reporting
 
 Do not include real case information, evidence, personal data, credentials, or database files in a public issue. Report suspected vulnerabilities privately to the repository maintainer through GitHub's private vulnerability reporting feature, when enabled.

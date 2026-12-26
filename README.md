@@ -138,6 +138,24 @@ unison backup --output ./backups/unison-2026-12-22.sqlite3
 
 The backup command uses SQLite's online backup API, checks the resulting database with `PRAGMA integrity_check`, calculates a SHA-256 digest, and refuses to overwrite an existing destination. Keep backup files encrypted and access-controlled. This command creates a database snapshot; it does not back up the external evidence source files referenced by case records.
 
+Operational diagnostics and summary reports:
+
+```bash
+unison doctor
+unison report
+unison report UN-2026-001
+```
+
+`doctor` checks SQLite consistency, schema compatibility, foreign-key enforcement and
+consistency, POSIX database permissions where available, and audit/custody hash chains.
+It does not re-hash external evidence files; use `unison evidence verify` for that separate
+operation. The command returns exit code 2 when a health check fails. Use
+`unison doctor --quiet` for container health probes.
+
+`report` provides aggregate counts, case status and priority distributions, subject-kind
+counts, and recent audit activity. Per-case reports include record counts and subject
+breakdowns. Reports deliberately omit note bodies and evidence contents.
+
 For all commands and options:
 
 ```bash
@@ -227,7 +245,38 @@ CI runs Python tests and lint checks on Python 3.11, 3.12, and 3.13, plus the C+
 
 This release is a local CLI application and has no server process or hosted endpoint. Run it on an access-controlled workstation or controlled development environment. Do not expose the SQLite file over a network share. No cloud service, paid dependency, or external API is required.
 
-## Troubleshooting
+### Container deployment
+
+The optional OCI container runs the existing CLI; it does not start a network server and
+does not publish a port. Data is stored in a Docker-managed persistent volume.
+
+Build and initialize:
+
+```bash
+docker compose build
+docker compose run --rm unison init
+docker compose run --rm unison doctor
+docker compose run --rm unison report
+```
+
+Run normal application commands through the same service:
+
+```bash
+docker compose run --rm unison case list
+docker compose run --rm unison case create --number UN-2026-002 --title "Synthetic container test"
+docker compose run --rm unison backup --output /data/unison-backup.sqlite3
+```
+
+The container uses a non-root user, a read-only root filesystem, a writable data volume,
+dropped Linux capabilities, and `no-new-privileges`. It intentionally publishes no
+network port. The named volume persists across one-shot commands and container rebuilds.
+
+Inspect the configured volume name with `docker volume ls`. Back up the volume using
+your organization's approved Docker-volume backup process, and separately protect the
+external evidence files referenced by database paths. A database backup does not include
+those source files.
+
+### Troubleshooting
 
 **`unison: command not found`**
 

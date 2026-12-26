@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-26
+
+- Added `unison doctor` operational checks for SQLite consistency, schema compatibility, foreign keys, POSIX database permissions where available, and audit/custody hash chains.
+- Added workspace and per-case aggregate reports that omit note bodies and evidence contents.
+- Added non-root OCI container packaging and hardened Compose configuration with persistent data storage and no published network ports.
+- Added container image build and read-only runtime checks to CI.
+
 ## 1.3.0 - 2026-12-26
 
 - Added searchable, filterable, bounded pagination for the case register.

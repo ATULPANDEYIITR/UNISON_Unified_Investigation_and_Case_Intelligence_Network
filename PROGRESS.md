@@ -58,6 +58,14 @@
 - [x] Added regression tests for the new data-integrity and query behavior.
 - [ ] Pull-request CI and clean-environment validation pending.
 
+## 1.4.0 operational deployment slice
+
+- [x] Added `unison doctor` diagnostics for SQLite quick-check, schema version, foreign-key enforcement and consistency, POSIX permission checks where available, and audit/custody hash chains.
+- [x] Added workspace and per-case aggregate reports without exposing note bodies or evidence contents.
+- [x] Added a non-root OCI image and hardened Docker Compose configuration with a persistent volume, read-only root filesystem, dropped capabilities, no-new-privileges, and no published ports.
+- [x] Added Docker build and read-only runtime smoke checks to CI.
+- [ ] Latest pull-request CI validation pending.
+
 ## Deployment and security boundary
 
 UNISON 1.2.0 is a local-first CLI application; it has no web server or hosted endpoint and therefore no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
