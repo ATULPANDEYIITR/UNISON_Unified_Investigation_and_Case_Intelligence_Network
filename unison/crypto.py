@@ -139,6 +139,7 @@ def open_encrypted_database(
         raise EncryptionError("The derived database key must be 32 bytes.")
     driver = _driver()
     connection = driver.connect(str(database), timeout=timeout)
+    connection.row_factory = driver.Row
     try:
         connection.execute(f'PRAGMA key = "x\'{key.hex()}\'"')
         connection.execute("PRAGMA cipher_memory_security = ON")
