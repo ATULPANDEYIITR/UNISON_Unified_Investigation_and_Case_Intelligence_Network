@@ -100,6 +100,13 @@ def _write_key_info(database: str | os.PathLike[str], info: dict[str, Any]) -> N
         raise
 
 
+
+
+def copy_key_info(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+    """Copy non-secret KDF metadata beside a database backup without overwriting."""
+    info = _read_key_info(source)
+    _write_key_info(target, info)
+
 def _new_key_info() -> tuple[dict[str, Any], bytes]:
     salt = secrets.token_bytes(16)
     info = {
