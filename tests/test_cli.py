@@ -80,10 +80,12 @@ class CLITests(unittest.TestCase):
                                        "--number", "OPS-001", "--title", "Operations"]), 0)
                 self.assertEqual(main(["--db", database, "doctor"]), 0)
                 self.assertEqual(main(["--db", database, "report"]), 0)
+                self.assertEqual(main(["--db", database, "report", "OPS-001"]), 0)
 
             rendered = output.getvalue()
             self.assertIn('"ok": true', rendered)
             self.assertIn('"scope": "workspace"', rendered)
+            self.assertIn('"scope": "case"', rendered)
             self.assertIn('"OPS-001"', rendered)
 
             with contextlib.redirect_stdout(io.StringIO()):
