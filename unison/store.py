@@ -959,6 +959,379 @@ class CaseStore:
             "custody": custody_result,
         }
 
+    def user_count(self) -> int:
+        with self._session() as connection:
+            return int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def has_users(self) -> bool:
+        return self.user_count() > 0
+
+    @staticmethod
+    def _public_user(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "username": row["username"],
+            "role": row["role"],
+            "is_active": bool(row["is_active"]),
+            "failed_attempts": int(row["failed_attempts"]),
+            "locked_until": row["locked_until"],
+            "last_login_at": row["last_login_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _require_admin_actor(connection: sqlite3.Connection, actor: str) -> sqlite3.Row:
+        row = connection.execute(
+            "SELECT * FROM users WHERE username = ? COLLATE NOCASE AND is_active = 1",
+            (actor,),
+        ).fetchone()
+        if row is None or row["role"] != "administrator":
+            raise AuthorizationError("An active administrator account is required.")
+        return row
+
+    def bootstrap_admin(self, username: str, password: str) -> dict[str, Any]:
+        """Create the first administrator exactly once."""
+        username = _validate_username(username)
+        encoded = _password_hash(password)
+        record_id, now = _new_id(), utc_now()
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                raise AuthorizationError("Operator accounts are already initialized.")
+            connection.execute(
+                "INSERT INTO users(id,username,password_hash,role,is_active,created_at,updated_at) "
+                "VALUES(?,?,?,'administrator',1,?,?)",
+                (record_id, username, encoded, now, now),
+            )
+            CaseStore._audit(
+                connection, case_id=None, actor=username, action="auth.admin_bootstrapped",
+                entity_type="user", entity_id=record_id, details={"role": "administrator"},
+            )
+            row = connection.execute("SELECT * FROM users WHERE id = ?", (record_id,)).fetchone()
+        return self._public_user(row)
+
+    def authenticate_user(self, username: str, password: str) -> dict[str, Any]:
+        """Verify a password, apply lockout, and audit every authentication outcome."""
+        try:
+            username = _validate_username(username)
+        except ValidationError:
+            username = str(username)[:32]
+        if not isinstance(password, str) or not password or len(password) > 1024:
+            raise AuthenticationError("Invalid username or password.")
+
+        now = utc_now()
+        failed = False
+        locked = False
+        principal: dict[str, Any] | None = None
+        dummy_encoded = "pbkdf2_sha256$600000$00000000000000000000000000000000$" + ("00" * 32)
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            user = connection.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+                (username,),
+            ).fetchone()
+            if user is None:
+                _password_matches(password, dummy_encoded)
+                CaseStore._audit(
+                    connection, case_id=None, actor=username or "unknown",
+                    action="auth.login_failed", entity_type="user", entity_id=username or "unknown",
+                    details={"reason": "invalid_credentials"},
+                )
+                failed = True
+            elif not user["is_active"]:
+                _password_matches(password, user["password_hash"])
+                CaseStore._audit(
+                    connection, case_id=None, actor=username,
+                    action="auth.login_failed", entity_type="user", entity_id=user["id"],
+                    details={"reason": "account_disabled"},
+                )
+                failed = True
+            elif user["locked_until"] and user["locked_until"] > now:
+                CaseStore._audit(
+                    connection, case_id=None, actor=username,
+                    action="auth.login_blocked", entity_type="user", entity_id=user["id"],
+                    details={"reason": "account_locked"},
+                )
+                locked = True
+            elif not _password_matches(password, user["password_hash"]):
+                attempts = int(user["failed_attempts"]) + 1
+                lock_until = (
+                    (datetime.now(UTC) + timedelta(minutes=LOGIN_LOCK_MINUTES))
+                    .isoformat(timespec="seconds").replace("+00:00", "Z")
+                    if attempts >= LOGIN_FAILURE_LIMIT else ""
+                )
+                connection.execute(
+                    "UPDATE users SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?",
+                    (attempts, lock_until, now, user["id"]),
+                )
+                CaseStore._audit(
+                    connection, case_id=None, actor=username,
+                    action="auth.login_failed", entity_type="user", entity_id=user["id"],
+                    details={"reason": "invalid_credentials", "failed_attempts": attempts},
+                )
+                failed = True
+                locked = bool(lock_until)
+            else:
+                connection.execute(
+                    "UPDATE users SET failed_attempts = 0, locked_until = '', last_login_at = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (now, now, user["id"]),
+                )
+                CaseStore._audit(
+                    connection, case_id=None, actor=username,
+                    action="auth.login_succeeded", entity_type="user", entity_id=user["id"],
+                    details={"role": user["role"]},
+                )
+                principal = {"id": user["id"], "username": user["username"], "role": user["role"]}
+
+        if locked:
+            raise AuthenticationError("Account is temporarily locked after repeated failed logins.")
+        if failed or principal is None:
+            raise AuthenticationError("Invalid username or password.")
+        return principal
+
+    def authorize(self, principal: dict[str, Any], permission: str) -> None:
+        role = principal.get("role")
+        if permission not in ROLE_PERMISSIONS.get(role, frozenset()):
+            raise AuthorizationError(
+                f"Operator '{principal.get('username', 'unknown')}' with role '{role}' "
+                f"does not have permission '{permission}'."
+            )
+
+    def create_user(self, username: str, password: str, role: str, *, actor: str) -> dict[str, Any]:
+        username = _validate_username(username)
+        if role not in USER_ROLES:
+            raise ValidationError(f"Role must be one of: {', '.join(USER_ROLES)}.")
+        encoded, record_id, now = _password_hash(password), _new_id(), utc_now()
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_admin_actor(connection, actor)
+            try:
+                connection.execute(
+                    "INSERT INTO users(id,username,password_hash,role,is_active,created_at,updated_at) "
+                    "VALUES(?,?,?,?,1,?,?)",
+                    (record_id, username, encoded, role, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "username" in str(exc).lower():
+                    raise ValidationError(f"Username already exists: {username}") from exc
+                raise
+            CaseStore._audit(
+                connection, case_id=None, actor=actor, action="auth.user_created",
+                entity_type="user", entity_id=record_id, details={"username": username, "role": role},
+            )
+            row = connection.execute("SELECT * FROM users WHERE id = ?", (record_id,)).fetchone()
+        return self._public_user(row)
+
+    def list_users(self, *, actor: str) -> list[dict[str, Any]]:
+        with self._session() as connection:
+            self._require_admin_actor(connection, actor)
+            rows = connection.execute("SELECT * FROM users ORDER BY username COLLATE NOCASE").fetchall()
+        return [self._public_user(row) for row in rows]
+
+    def set_user_role(self, username: str, role: str, *, actor: str) -> dict[str, Any]:
+        username = _validate_username(username)
+        if role not in USER_ROLES:
+            raise ValidationError(f"Role must be one of: {', '.join(USER_ROLES)}.")
+        now = utc_now()
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_admin_actor(connection, actor)
+            user = connection.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,)
+            ).fetchone()
+            if user is None:
+                raise NotFoundError(f"User not found: {username}")
+            if user["is_active"] and user["role"] == "administrator" and role != "administrator":
+                admins = int(connection.execute(
+                    "SELECT COUNT(*) FROM users WHERE role = 'administrator' AND is_active = 1"
+                ).fetchone()[0])
+                if admins <= 1:
+                    raise ValidationError("Cannot demote the last active administrator.")
+            connection.execute("UPDATE users SET role = ?, updated_at = ? WHERE id = ?", (role, now, user["id"]))
+            CaseStore._audit(
+                connection, case_id=None, actor=actor, action="auth.user_role_changed",
+                entity_type="user", entity_id=user["id"], details={"from": user["role"], "to": role},
+            )
+            updated = connection.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        return self._public_user(updated)
+
+    def set_user_active(self, username: str, active: bool, *, actor: str) -> dict[str, Any]:
+        username = _validate_username(username)
+        if not isinstance(active, bool):
+            raise ValidationError("User active state must be a boolean.")
+        now = utc_now()
+        with self._session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_admin_actor(connection, actor)
+            user = connection.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,)
+            ).fetchone()
+            if user is None:
+                raise NotFoundError(f"User not found: {username}")
+            if not active and user["is_active"] and user["role"] == "administrator":
+                admins = int(connection.execute(
+                    "SELECT COUNT(*) FROM users WHERE role = 'administrator' AND is_active = 1"
+                ).fetchone()[0])
+                if admins <= 1:
+                    raise ValidationError("Cannot disable the last active administrator.")
+            connection.execute(
+                "UPDATE users SET is_active = ?, failed_attempts = 0, locked_until = '', updated_at = ? WHERE id = ?",
+                (1 if active else 0, now, user["id"]),
+            )
+            CaseStore._audit(
+                connection, case_id=None, actor=actor,
+                action="auth.user_enabled" if active else "auth.user_disabled",
+                entity_type="user", entity_id=user["id"], details={"username": user["username"]},
+            )
+            updated = connection.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        return self._public_user(updated)
+
+    def change_password(self, username: str, current_password: str, new_password: str) -> None:
+        principal = self.authenticate_user(username, current_password)
+        encoded, now = _password_hash(new_password), utc_now()
+        with self._session() as connection:
+            connection.execute(
+                "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = '', updated_at = ? WHERE id = ?",
+                (encoded, now, principal["id"]),
+            )
+            CaseStore._audit(
+                connection, case_id=None, actor=principal["username"],
+                action="auth.password_changed", entity_type="user", entity_id=principal["id"],
+            )
+
+    def make_anchor_manifest(self) -> dict[str, Any]:
+        """Create a data-minimized checkpoint for storage outside this database's trust boundary."""
+        with self._session() as connection:
+            connection.execute("BEGIN")
+            metadata = connection.execute(
+                "SELECT value FROM system_metadata WHERE key = 'database_id'"
+            ).fetchone()
+            if metadata is None:
+                raise ValidationError("Database identity metadata is missing.")
+            audit_rows = connection.execute("SELECT * FROM audit_log ORDER BY rowid").fetchall()
+            custody_rows = connection.execute("SELECT * FROM custody_entries ORDER BY rowid").fetchall()
+
+        audit_previous = "GENESIS"
+        for row in audit_rows:
+            digest = self._chain_hash(self._audit_payload(row, audit_previous))
+            if row["previous_hash"] != audit_previous or row["entry_hash"] != digest:
+                raise ValidationError(f"Cannot anchor an invalid audit chain at record {row['id']}.")
+            audit_previous = digest
+
+        custody_previous: dict[str, str] = {}
+        custody_counts: dict[str, int] = {}
+        for row in custody_rows:
+            evidence_id = row["evidence_id"]
+            previous = custody_previous.get(evidence_id, "GENESIS")
+            digest = self._chain_hash(self._custody_payload(row, previous))
+            if row["previous_hash"] != previous or row["entry_hash"] != digest:
+                raise ValidationError(f"Cannot anchor an invalid custody chain at record {row['id']}.")
+            custody_previous[evidence_id] = digest
+            custody_counts[evidence_id] = custody_counts.get(evidence_id, 0) + 1
+
+        manifest = {
+            "format": "unison-audit-anchor-v1",
+            "database_id": metadata["value"],
+            "created_at": utc_now(),
+            "schema_version": 3,
+            "audit": {"entries": len(audit_rows), "head": audit_previous},
+            "custody": {
+                evidence_id: {"entries": count, "head": custody_previous[evidence_id]}
+                for evidence_id, count in sorted(custody_counts.items())
+            },
+        }
+        manifest["anchor_sha256"] = hashlib.sha256(_json(manifest).encode("utf-8")).hexdigest()
+        return manifest
+
+    def verify_anchor_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        """Verify that a saved checkpoint is a valid prefix of the current local chains."""
+        if not isinstance(manifest, dict) or manifest.get("format") != "unison-audit-anchor-v1":
+            return {"ok": False, "reason": "unsupported_anchor_format"}
+        supplied_digest = manifest.get("anchor_sha256")
+        payload = {key: value for key, value in manifest.items() if key != "anchor_sha256"}
+        expected_digest = hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
+        if not isinstance(supplied_digest, str) or not secrets.compare_digest(supplied_digest, expected_digest):
+            return {"ok": False, "reason": "anchor_digest_invalid"}
+
+        with self._session() as connection:
+            metadata = connection.execute(
+                "SELECT value FROM system_metadata WHERE key = 'database_id'"
+            ).fetchone()
+            audit_rows = connection.execute("SELECT * FROM audit_log ORDER BY rowid").fetchall()
+            custody_rows = connection.execute("SELECT * FROM custody_entries ORDER BY rowid").fetchall()
+
+        if metadata is None or manifest.get("database_id") != metadata["value"]:
+            return {"ok": False, "reason": "database_identity_mismatch"}
+
+        audit_previous = "GENESIS"
+        audit_prefix_head = "GENESIS"
+        audit_limit = manifest.get("audit", {}).get("entries")
+        if isinstance(audit_limit, bool) or not isinstance(audit_limit, int) or audit_limit < 0:
+            return {"ok": False, "reason": "invalid_audit_checkpoint"}
+        if len(audit_rows) < audit_limit:
+            return {"ok": False, "reason": "audit_history_truncated"}
+        for index, row in enumerate(audit_rows):
+            digest = self._chain_hash(self._audit_payload(row, audit_previous))
+            if row["previous_hash"] != audit_previous or row["entry_hash"] != digest:
+                return {"ok": False, "reason": "audit_chain_invalid", "record_id": row["id"]}
+            audit_previous = digest
+            if index + 1 == audit_limit:
+                audit_prefix_head = digest
+        if audit_prefix_head != manifest.get("audit", {}).get("head"):
+            return {"ok": False, "reason": "audit_checkpoint_mismatch"}
+
+        custody_state: dict[str, dict[str, Any]] = {}
+        for row in custody_rows:
+            evidence_id = row["evidence_id"]
+            state = custody_state.setdefault(evidence_id, {"entries": 0, "head": "GENESIS"})
+            digest = self._chain_hash(self._custody_payload(row, state["head"]))
+            if row["previous_hash"] != state["head"] or row["entry_hash"] != digest:
+                return {"ok": False, "reason": "custody_chain_invalid", "record_id": row["id"]}
+            state["entries"] += 1
+            state["head"] = digest
+
+        checkpoints = manifest.get("custody")
+        if not isinstance(checkpoints, dict):
+            return {"ok": False, "reason": "invalid_custody_checkpoint"}
+        for evidence_id, checkpoint in checkpoints.items():
+            if not isinstance(checkpoint, dict):
+                return {"ok": False, "reason": "invalid_custody_checkpoint"}
+            count = checkpoint.get("entries")
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                return {"ok": False, "reason": "invalid_custody_checkpoint"}
+            state = custody_state.get(evidence_id)
+            if count == 0:
+                current_head = "GENESIS"
+                current_count = 0
+            elif state is None or state["entries"] < count:
+                return {"ok": False, "reason": "custody_history_truncated", "evidence_id": evidence_id}
+            else:
+                current_head = None
+                current_count = 0
+                previous = "GENESIS"
+                for row in custody_rows:
+                    if row["evidence_id"] != evidence_id:
+                        continue
+                    digest = self._chain_hash(self._custody_payload(row, previous))
+                    previous = digest
+                    current_count += 1
+                    if current_count == count:
+                        current_head = digest
+                        break
+            if current_head != checkpoint.get("head"):
+                return {"ok": False, "reason": "custody_checkpoint_mismatch", "evidence_id": evidence_id}
+
+        return {
+            "ok": True,
+            "reason": "anchor_is_valid_prefix",
+            "anchored_audit_entries": audit_limit,
+            "current_audit_entries": len(audit_rows),
+            "anchored_custody_chains": len(checkpoints),
+            "current_custody_chains": len(custody_state),
+        }
+
     def health_check(self) -> dict[str, Any]:
         """Check SQLite consistency, schema compatibility, foreign keys, and hash chains."""
         with self._session() as connection:
