@@ -14,15 +14,62 @@ import sqlite3
 import stat
 import uuid
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from .crypto import (
+    EncryptionError,
+    copy_key_info,
+    create_encrypted_database,
+    encrypt_database_copy,
+    key_info_path,
+    load_database_key,
+    open_encrypted_database,
+)
 
 CASE_STATUSES = ("open", "in_progress", "closed", "archived")
 PRIORITIES = ("low", "normal", "high", "critical")
 SUBJECT_KINDS = ("person", "organization", "asset", "vehicle", "location", "account", "other")
 CUSTODY_ACTIONS = ("acquired", "accessed", "transferred", "sealed", "unsealed", "analyzed", "returned", "destroyed")
 CASE_NUMBER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$")
+USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$")
+USER_ROLES = ("administrator", "investigator", "analyst", "auditor", "viewer")
+PASSWORD_ITERATIONS = 600_000
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_LOCK_MINUTES = 15
+
+ROLE_PERMISSIONS = {
+    "administrator": frozenset({
+        "case.create", "case.read", "case.update",
+        "subjects.read", "subjects.write", "events.read", "events.write",
+        "notes.write", "evidence.read", "evidence.register", "evidence.custody",
+        "evidence.verify", "audit.read", "integrity.read", "report.read",
+        "case.export", "backup.create", "users.manage", "system.health",
+        "anchor.create", "anchor.verify", "database.rekey",
+    }),
+    "investigator": frozenset({
+        "case.create", "case.read", "case.update",
+        "subjects.read", "subjects.write", "events.read", "events.write",
+        "notes.write", "evidence.read", "evidence.register", "evidence.custody",
+        "evidence.verify", "audit.read", "integrity.read", "report.read",
+        "case.export", "backup.create", "system.health", "anchor.create",
+        "anchor.verify",
+    }),
+    "analyst": frozenset({
+        "case.read", "subjects.read", "events.read", "evidence.read",
+        "evidence.verify", "report.read", "case.export", "system.health",
+    }),
+    "auditor": frozenset({
+        "case.read", "subjects.read", "events.read", "evidence.read",
+        "audit.read", "integrity.read", "report.read", "case.export",
+        "backup.create", "system.health", "anchor.verify",
+    }),
+    "viewer": frozenset({
+        "case.read", "subjects.read", "events.read", "evidence.read",
+        "report.read", "system.health",
+    }),
+}
 
 
 class UNISONError(Exception):
@@ -35,6 +82,44 @@ class ValidationError(UNISONError):
 
 class NotFoundError(UNISONError):
     """Raised when a requested record does not exist."""
+
+
+class AuthenticationError(UNISONError):
+    """Raised when operator credentials are invalid or an account is unavailable."""
+
+
+class AuthorizationError(UNISONError):
+    """Raised when an authenticated operator lacks the required permission."""
+
+
+def _password_hash(password: str) -> str:
+    if not isinstance(password, str) or not 12 <= len(password) <= 1024 or "\\x00" in password:
+        raise ValidationError("Password must contain 12–1024 characters and no NUL characters.")
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS, dklen=32)
+    return "pbkdf2_sha256$%s$%s$%s" % (PASSWORD_ITERATIONS, salt.hex(), digest.hex())
+
+
+def _password_matches(password: str, encoded: str) -> bool:
+    try:
+        algorithm, iterations_text, salt_text, digest_text = encoded.split("$", 3)
+        iterations = int(iterations_text)
+        if algorithm != "pbkdf2_sha256" or not 200_000 <= iterations <= 2_000_000:
+            return False
+        salt, expected = bytes.fromhex(salt_text), bytes.fromhex(digest_text)
+        if len(salt) != 16 or len(expected) != 32:
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, dklen=32)
+        return secrets.compare_digest(actual, expected)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _validate_username(username: str) -> str:
+    cleaned = validate_text(username, "Username", required=True, maximum=32)
+    if not USERNAME_RE.fullmatch(cleaned):
+        raise ValidationError("Username must be 3–32 characters using letters, digits, dot, underscore, or hyphen.")
+    return cleaned
 
 
 def utc_now() -> str:
@@ -79,10 +164,18 @@ def _json(value: Any) -> str:
 class CaseStore:
     """Application service backed by a local SQLite database."""
 
-    def __init__(self, database: str | os.PathLike[str]):
+    def __init__(
+        self,
+        database: str | os.PathLike[str],
+        *,
+        encryption_passphrase: str | None = None,
+    ):
         raw = os.fspath(database)
         self._memory = raw == ":memory:"
         self.database_path: Path | None = None
+        self._encrypted = False
+        self._database_key: bytes | None = None
+        self._key_info: dict[str, Any] | None = None
         if self._memory:
             self.database = f"file:unison-{uuid.uuid4().hex}?mode=memory&cache=shared"
             self._memory_keeper = sqlite3.connect(self.database, uri=True)
@@ -94,6 +187,23 @@ class CaseStore:
                 raise ValidationError("Database path cannot be a symbolic link.")
             if self.database_path.exists() and not self.database_path.is_file():
                 raise ValidationError("Database path must be a regular file.")
+
+            metadata_path = key_info_path(self.database_path)
+            if metadata_path.is_symlink():
+                raise ValidationError("Database encryption metadata cannot be a symbolic link.")
+            self._encrypted = metadata_path.exists()
+            if self._encrypted:
+                if encryption_passphrase is None:
+                    raise ValidationError(
+                        "This database is encrypted. Set UNISON_DB_PASSPHRASE or provide the database passphrase."
+                    )
+                try:
+                    self._database_key, self._key_info = load_database_key(self.database_path, encryption_passphrase)
+                except EncryptionError as exc:
+                    raise ValidationError(str(exc)) from exc
+            elif os.environ.get("UNISON_REQUIRE_ENCRYPTION", "").lower() in {"1", "true", "yes"}:
+                raise ValidationError("Encrypted database required; initialize with the crypto init command.")
+
             if not self.database_path.exists():
                 flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                 try:
@@ -121,7 +231,15 @@ class CaseStore:
             connection.close()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database, timeout=10.0, uri=self._memory)
+        if self._encrypted:
+            if self._database_key is None:
+                raise ValidationError("Encrypted database key is unavailable.")
+            try:
+                connection = open_encrypted_database(self.database, self._database_key)
+            except EncryptionError as exc:
+                raise ValidationError(str(exc)) from exc
+        else:
+            connection = sqlite3.connect(self.database, timeout=10.0, uri=self._memory)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
@@ -242,10 +360,31 @@ class CaseStore:
             entry_hash TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_audit_case_time ON audit_log(case_id, occurred_at);
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('administrator','investigator','analyst','auditor','viewer')),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+            failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts >= 0),
+            locked_until TEXT NOT NULL DEFAULT '',
+            last_login_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS system_metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
         """
         with self._session() as connection:
             connection.executescript(schema)
         self._migrate_hash_chains()
+        with self._session() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO system_metadata(key,value) VALUES('database_id',?)",
+                (_new_id(),),
+            )
         if not self._memory:
             try:
                 os.chmod(self.database, 0o600)
@@ -288,11 +427,11 @@ class CaseStore:
         }
 
     def _migrate_hash_chains(self) -> None:
-        """Migrate schema v1 audit and custody records to hash-linked schema v2."""
+        """Migrate legacy chains and advance the database to schema version 3."""
         with self._session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-            if version > 2:
+            if version > 3:
                 raise ValidationError(
                     f"Database schema version {version} is newer than this UNISON version supports."
                 )
@@ -373,7 +512,7 @@ class CaseStore:
                 )
                 BEGIN SELECT RAISE(ABORT, 'custody hash chain predecessor mismatch'); END
             """)
-            connection.execute("PRAGMA user_version = 2")
+            connection.execute("PRAGMA user_version = 3")
 
     @staticmethod
     def _audit(connection: sqlite3.Connection, *, case_id: str | None, actor: str,
