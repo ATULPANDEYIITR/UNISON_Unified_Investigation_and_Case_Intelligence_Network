@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +58,34 @@ def _derive_key(passphrase: str, salt: bytes) -> bytes:
 
 def _read_key_info(database: str | os.PathLike[str]) -> dict[str, Any]:
     path = key_info_path(database)
-    if path.is_symlink() or not path.is_file():
-        raise EncryptionError(f"Encryption key metadata is missing or unsafe: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        info = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise EncryptionError(f"Encryption key metadata is missing or unsafe: {path}") from exc
+
+    try:
+        file_info = os.fstat(descriptor)
+        if not stat.S_ISREG(file_info.st_mode):
+            raise EncryptionError("Encryption key metadata must be a regular file.")
+        if file_info.st_size > 4096:
+            raise EncryptionError("Encryption key metadata exceeds the 4 KB safety limit.")
+        if os.name == "posix":
+            if file_info.st_uid != os.geteuid():
+                raise EncryptionError("Encryption key metadata must be owned by the current operator.")
+            if stat.S_IMODE(file_info.st_mode) & 0o077:
+                raise EncryptionError("Encryption key metadata permissions must exclude group and other users.")
+        with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
+            descriptor = -1
+            raw = stream.read(4097)
+        if len(raw.encode("utf-8")) > 4096:
+            raise EncryptionError("Encryption key metadata exceeds the 4 KB safety limit.")
+        info = json.loads(raw)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise EncryptionError(f"Cannot read encryption key metadata: {exc}") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
 
     if (
         not isinstance(info, dict)
