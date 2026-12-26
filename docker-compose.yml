@@ -1,0 +1,21 @@
+services:
+  unison:
+    build:
+      context: .
+    image: unison-case-intelligence:1.4.0
+    environment:
+      UNISON_DB_PATH: /data/unison.sqlite3
+      UNISON_ACTOR: ${UNISON_ACTOR:-local-operator}
+    volumes:
+      - unison_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+volumes:
+  unison_data:

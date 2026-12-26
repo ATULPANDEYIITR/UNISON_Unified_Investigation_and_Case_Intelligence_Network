@@ -46,6 +46,24 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  container:
+    name: Container build and runtime smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --pull --tag unison-case-intelligence:ci .
+      - name: Exercise read-only container with a persistent data volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          VOLUME="unison-ci-data-${GITHUB_RUN_ID}"
+          docker volume create "$VOLUME"
+          trap 'docker volume rm "$VOLUME" >/dev/null' EXIT
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true --mount "source=$VOLUME,target=/data" unison-case-intelligence:ci init
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true --mount "source=$VOLUME,target=/data" unison-case-intelligence:ci doctor --quiet
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true --mount "source=$VOLUME,target=/data" unison-case-intelligence:ci report
+
   readme-smoke:
     name: README quick-start smoke test
     runs-on: ubuntu-latest
