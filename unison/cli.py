@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -126,6 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("integrity", help="Verify audit and custody hash chains.")
 
+    doctor = commands.add_parser("doctor", help="Check database health and hash-chain integrity.")
+    doctor.add_argument("--quiet", action="store_true", help="Suppress output but retain the health-based exit code.")
+
+    report = commands.add_parser("report", help="Summarize the workspace or one case.")
+    report.add_argument("case_ref", nargs="?", help="Optional case number or case ID.")
+
     export = commands.add_parser("export", help="Export a complete case record as JSON.")
     export.add_argument("case_ref")
     export.add_argument("--output", help="New file path. Existing files are never overwritten.")
@@ -212,6 +219,13 @@ def run(args: argparse.Namespace) -> int:
         result = store.verify_chains()
         _emit(result)
         return 0 if result["ok"] else 2
+    elif args.command == "doctor":
+        result = store.health_check()
+        if not args.quiet:
+            _emit(result)
+        return 0 if result["ok"] else 2
+    elif args.command == "report":
+        _emit(store.generate_report(args.case_ref))
     elif args.command == "export":
         data = store.export_case(args.case_ref)
         rendered = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
@@ -230,7 +244,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return run(args)
-    except (UNISONError, OSError) as exc:
+    except (UNISONError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

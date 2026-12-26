@@ -338,6 +338,41 @@ class CaseStoreTests(unittest.TestCase):
         )
         self.assertEqual(exported_entries[-1]["id"], later_record["id"])
 
+    def test_health_check_reports_database_and_hash_chain_status(self) -> None:
+        result = self.store.health_check()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["schema_version"], 2)
+        self.assertTrue(result["checks"]["sqlite_quick_check"])
+        self.assertTrue(result["checks"]["foreign_keys_enabled"])
+        self.assertTrue(result["checks"]["foreign_key_consistency"])
+        self.assertTrue(result["checks"]["audit_chain"])
+        self.assertTrue(result["checks"]["custody_chains"])
+
+    def test_workspace_report_aggregates_records_without_note_bodies(self) -> None:
+        self.store.add_subject(self.case["id"], "person", "Subject A")
+        self.store.add_event(self.case["id"], "observation", "Recorded event")
+        self.store.add_note(self.case["id"], "Sensitive body that must not appear", author="tester")
+
+        report = self.store.generate_report()
+        self.assertEqual(report["scope"], "workspace")
+        self.assertEqual(report["totals"]["cases"], 1)
+        self.assertEqual(report["totals"]["subjects"], 1)
+        self.assertEqual(report["totals"]["events"], 1)
+        self.assertEqual(report["cases_by_status"]["open"], 1)
+        self.assertNotIn("Sensitive body that must not appear", json.dumps(report))
+
+    def test_case_report_contains_only_aggregate_note_information(self) -> None:
+        self.store.add_subject(self.case["id"], "organization", "Organization A")
+        self.store.add_note(self.case["id"], "Private case note text", author="tester")
+
+        report = self.store.generate_report("UN-2026-001")
+        self.assertEqual(report["scope"], "case")
+        self.assertEqual(report["case"]["case_number"], "UN-2026-001")
+        self.assertEqual(report["counts"]["subjects"], 1)
+        self.assertEqual(report["counts"]["notes"], 1)
+        self.assertEqual(report["subjects_by_kind"], {"organization": 1})
+        self.assertNotIn("Private case note text", json.dumps(report))
+
     def test_unknown_case_raises(self) -> None:
         with self.assertRaises(NotFoundError):
             self.store.get_case("does-not-exist")

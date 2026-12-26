@@ -71,6 +71,24 @@ class CLITests(unittest.TestCase):
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0]["description"], "Interview entry")
 
+    def test_doctor_and_workspace_report_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "operations.sqlite3")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main(["--db", database, "case", "create",
+                                       "--number", "OPS-001", "--title", "Operations"]), 0)
+                self.assertEqual(main(["--db", database, "doctor"]), 0)
+                self.assertEqual(main(["--db", database, "report"]), 0)
+
+            rendered = output.getvalue()
+            self.assertIn('"ok": true', rendered)
+            self.assertIn('"scope": "workspace"', rendered)
+            self.assertIn('"OPS-001"', rendered)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--db", database, "doctor", "--quiet"]), 0)
+
     def test_invalid_command_data_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             error = io.StringIO()

@@ -820,6 +820,132 @@ class CaseStore:
             "custody": custody_result,
         }
 
+    def health_check(self) -> dict[str, Any]:
+        """Check SQLite consistency, schema compatibility, foreign keys, and hash chains."""
+        with self._session() as connection:
+            quick_check_rows = connection.execute("PRAGMA quick_check").fetchall()
+            schema_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            foreign_keys_enabled = bool(connection.execute("PRAGMA foreign_keys").fetchone()[0])
+            foreign_key_violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+            journal_mode = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+
+        chains = self.verify_chains()
+        checks: dict[str, bool] = {
+            "sqlite_quick_check": bool(quick_check_rows) and all(row[0] == "ok" for row in quick_check_rows),
+            "schema_version_supported": schema_version == 2,
+            "foreign_keys_enabled": foreign_keys_enabled,
+            "foreign_key_consistency": not foreign_key_violations,
+            "audit_chain": chains["audit"]["ok"],
+            "custody_chains": chains["custody"]["ok"],
+        }
+        if not self._memory and self.database_path is not None and os.name == "posix":
+            try:
+                permissions = stat.S_IMODE(self.database_path.stat().st_mode)
+                checks["database_permissions_restricted"] = (permissions & 0o077) == 0
+            except OSError:
+                checks["database_permissions_restricted"] = False
+
+        database_size = (
+            self.database_path.stat().st_size
+            if self.database_path is not None and self.database_path.exists()
+            else 0
+        )
+        return {
+            "ok": all(checks.values()),
+            "database_kind": "memory" if self._memory else "local_file",
+            "database_size_bytes": database_size,
+            "journal_mode": journal_mode,
+            "schema_version": schema_version,
+            "checks": checks,
+            "chain_summary": chains,
+        }
+
+    def generate_report(self, case_ref: str | None = None) -> dict[str, Any]:
+        """Return aggregate intelligence counts without exposing notes or evidence contents."""
+        with self._session() as connection:
+            if case_ref is not None:
+                case = self._require_case(connection, case_ref)
+                case_id = case["id"]
+                tables = {
+                    "subjects": "subjects",
+                    "relationships": "relationships",
+                    "events": "case_events",
+                    "notes": "case_notes",
+                    "evidence": "evidence",
+                }
+                counts: dict[str, int] = {}
+                for label, table in tables.items():
+                    row = connection.execute(
+                        "SELECT COUNT(*) FROM " + table + " WHERE case_id = ?",
+                        (case_id,),
+                    ).fetchone()
+                    counts[label] = int(row[0])
+                custody_row = connection.execute(
+                    "SELECT COUNT(*) FROM custody_entries "
+                    "INNER JOIN evidence ON evidence.id = custody_entries.evidence_id "
+                    "WHERE evidence.case_id = ?",
+                    (case_id,),
+                ).fetchone()
+                counts["custody_entries"] = int(custody_row[0])
+
+                subject_rows = connection.execute(
+                    "SELECT kind, COUNT(*) AS total FROM subjects "
+                    "WHERE case_id = ? GROUP BY kind ORDER BY kind",
+                    (case_id,),
+                ).fetchall()
+                recent_rows = connection.execute(
+                    "SELECT action, entity_type, occurred_at FROM audit_log "
+                    "WHERE case_id = ? ORDER BY rowid DESC LIMIT 10",
+                    (case_id,),
+                ).fetchall()
+                return {
+                    "generated_at": utc_now(),
+                    "scope": "case",
+                    "case": dict(case),
+                    "counts": counts,
+                    "subjects_by_kind": {row["kind"]: int(row["total"]) for row in subject_rows},
+                    "recent_activity": [dict(row) for row in recent_rows],
+                }
+
+            tables = {
+                "cases": "cases",
+                "subjects": "subjects",
+                "relationships": "relationships",
+                "events": "case_events",
+                "notes": "case_notes",
+                "evidence": "evidence",
+                "custody_entries": "custody_entries",
+                "audit_entries": "audit_log",
+            }
+            totals: dict[str, int] = {}
+            for label, table in tables.items():
+                row = connection.execute("SELECT COUNT(*) FROM " + table).fetchone()
+                totals[label] = int(row[0])
+
+            status_rows = connection.execute(
+                "SELECT status, COUNT(*) AS total FROM cases GROUP BY status"
+            ).fetchall()
+            priority_rows = connection.execute(
+                "SELECT priority, COUNT(*) AS total FROM cases GROUP BY priority"
+            ).fetchall()
+            subject_rows = connection.execute(
+                "SELECT kind, COUNT(*) AS total FROM subjects GROUP BY kind ORDER BY kind"
+            ).fetchall()
+            recent_rows = connection.execute(
+                "SELECT action, entity_type, occurred_at FROM audit_log "
+                "ORDER BY rowid DESC LIMIT 10"
+            ).fetchall()
+
+        return {
+            "generated_at": utc_now(),
+            "scope": "workspace",
+            "totals": totals,
+            "cases_by_status": {row["status"]: int(row["total"]) for row in status_rows},
+            "cases_by_priority": {row["priority"]: int(row["total"]) for row in priority_rows},
+            "subjects_by_kind": {row["kind"]: int(row["total"]) for row in subject_rows},
+            "recent_activity": [dict(row) for row in recent_rows],
+        }
+
     def list_audit(self, case_ref: str | None = None, *, limit: int = 100) -> list[dict[str, Any]]:
         if not isinstance(limit, int) or limit < 1 or limit > 1000:
             raise ValidationError("Audit limit must be between 1 and 1000.")
