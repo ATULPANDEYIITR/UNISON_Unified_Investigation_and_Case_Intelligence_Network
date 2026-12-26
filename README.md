@@ -1,8 +1,8 @@
 # UNISON: Unified Investigation and Case Intelligence Network
 
-UNISON is a local-first case-recording and evidence-integrity toolkit. It helps an operator organize investigation cases, describe connected subjects, maintain an event timeline, register evidence files using SHA-256, record custody events, and export a case record as JSON.
+UNISON is a local-first case-recording and evidence-integrity toolkit. It helps operators organize investigation cases, describe connected subjects, maintain event timelines, register evidence files using SHA-256, record custody events, and export case records as JSON. It includes local operator accounts, application-layer role permissions, optional SQLCipher database encryption, and detached audit-chain checkpoints.
 
-> **Operational boundary:** this release is designed for development, evaluation, and controlled demonstrations using synthetic or non-sensitive data. It is not a certified forensic acquisition tool, a legal chain-of-custody system, or a multi-user production case-management service. Read [SECURITY.md](SECURITY.md) before entering any real case data.
+> **Operational boundary:** this release remains a local CLI application. It supports named local operator accounts, not remote identity federation or network sessions. It is intended for development, evaluation, and controlled demonstrations with synthetic or non-sensitive data. It is not a certified forensic acquisition tool, a legally validated chain-of-custody system, or an independently reviewed production investigation platform. Read [SECURITY.md](SECURITY.md) before entering real case data.
 
 ## Features
 
@@ -15,7 +15,10 @@ UNISON is a local-first case-recording and evidence-integrity toolkit. It helps 
 - Integrity verification that re-hashes registered source files and reports missing, inaccessible, changed, or matching files.
 - Append-only audit and custody tables enforced by SQLite triggers.
 - JSON case export containing the case, subjects, relationships, events, notes, evidence, custody, and audit history.
-- Python standard-library runtime with a C++17 companion build target.
+- Local operator accounts with administrator, investigator, analyst, auditor, and viewer roles; password hashing and temporary login lockout.
+- Optional SQLCipher database encryption, encrypted backups, and rekeyed database copies.
+- Detached audit-chain checkpoints for storage and verification outside the database host.
+- Python standard-library core runtime; SQLCipher is an optional encrypted-install dependency. A C++17 companion build target is retained.
 
 ## Requirements
 
@@ -24,14 +27,20 @@ UNISON is a local-first case-recording and evidence-integrity toolkit. It helps 
 - CMake 3.20 or newer and a C++17 compiler for the optional native companion.
 - Git for normal source checkout.
 
-The Python application has no third-party runtime dependencies.
+The core CLI has no third-party runtime dependencies. SQLCipher support is an optional extra for encrypted databases.
 
 ## Install
 
-From the repository root:
+From the repository root for the core application:
 
 ```bash
 python -m pip install .
+```
+
+Install the optional SQLCipher driver when using encrypted databases:
+
+```bash
+python -m pip install ".[encrypted]"
 ```
 
 The install creates the `unison` command. Without installing, use `python -m unison` from the repository root.
@@ -44,7 +53,19 @@ unison init
 
 By default the database is stored at `~/.local/share/unison/unison.sqlite3`. The parent directory is created with owner-only permissions where the operating system supports them, and the database file is restricted to owner read/write permissions where supported.
 
+## Secured local setup
+
+For an encrypted local deployment, install the SQLCipher extra and initialize the database before adding case data. Install with the optional encrypted extra, then run `unison crypto init` and `unison auth bootstrap --admin-username admin`. The database passphrase and first administrator password are prompted without echo. Do not put either secret in command arguments, source files, README examples, or committed .env files.
+
+The first administrator bootstrap is allowed only while the users table is empty. After bootstrap, every application command requires an authenticated username and password. For example, use `unison --username admin auth add-user analyst01 --role analyst` and then run reporting commands as that analyst.
+
+Convert an existing plaintext database by creating a separate encrypted copy with `unison --db ./plain.sqlite3 crypto encrypt --output ./encrypted.sqlite3`. Unlock and verify the encrypted copy using its new passphrase and matching .keyinfo file. After verification, change UNISON_DB_PATH to the encrypted copy. Keep the plaintext source protected until the encrypted copy and a backup have been restored and verified. Do not enable UNISON_REQUIRE_ENCRYPTION=1 until conversion is complete.
+
+Rekeying creates a new encrypted copy, for example `unison --username admin crypto rekey --output ./unison-rekeyed.sqlite3`. It does not replace the active database. Switch to the new database only after verification.
+
 ## Quick start
+
+The commands below also work for a local demonstration database before operator accounts are initialized. Once accounts exist, supply --username (or set UNISON_USERNAME) and authenticate for each command.
 
 Create a case:
 
@@ -136,7 +157,7 @@ Create a consistent SQLite snapshot for backup:
 unison backup --output ./backups/unison-2026-12-22.sqlite3
 ```
 
-The backup command uses SQLite's online backup API, checks the resulting database with `PRAGMA integrity_check`, calculates a SHA-256 digest, and refuses to overwrite an existing destination. Keep backup files encrypted and access-controlled. This command creates a database snapshot; it does not back up the external evidence source files referenced by case records.
+The backup command uses SQLite's online backup API, checks the resulting database with `PRAGMA integrity_check`, calculates a SHA-256 digest, and refuses to overwrite an existing destination. For SQLCipher databases, the backup is encrypted with the active database key and the matching .keyinfo metadata sidecar is copied beside it. Keep both files together as one recovery set. This command does not back up external evidence source files referenced by case records.
 
 Operational diagnostics and summary reports:
 
@@ -156,6 +177,24 @@ operation. The command returns exit code 2 when a health check fails. Use
 counts, and recent audit activity. Per-case reports include record counts and subject
 breakdowns. Reports deliberately omit note bodies and evidence contents.
 
+## Operator accounts and permissions
+
+Local roles are administrator, investigator, analyst, auditor, and viewer. Administrators manage accounts with the auth add-user, list-users, set-role, disable-user, and enable-user commands. The auth password command changes the authenticated operator's password. Five consecutive failures lock an account for 15 minutes. The last active administrator cannot be disabled or demoted.
+
+These permissions are enforced by the CLI/application layer. A person who can directly read or alter the database file, run arbitrary code under the service account, or control the host can bypass the CLI. Use separate operating-system accounts and restricted storage.
+
+## Encryption and key recovery
+
+SQLCipher is optional for ordinary local use. Encrypted databases are created with crypto init or copied with crypto encrypt. The application derives a 32-byte database key from the passphrase using scrypt and a random 16-byte salt. It stores KDF parameters and salt in a separate .keyinfo sidecar; it does not store the passphrase or derived key in that file.
+
+Back up the encrypted database and its matching .keyinfo sidecar together. The salt file is not a secret, but it is required to derive the same key. Loss of the passphrase makes the database unrecoverable. Keep the passphrase in a separate approved secrets store. Rekeying creates a new encrypted copy, not an in-place replacement.
+
+Set UNISON_REQUIRE_ENCRYPTION=1 to reject plaintext databases. Set UNISON_REQUIRE_AUTH=1 to prevent normal operation until an administrator is bootstrapped. The hardened container profile sets both flags.
+
+## Detached audit checkpoints
+
+Create a compact checkpoint with anchor create and copy it to storage administered separately from the database host and administrator account. Use anchor verify to check it against the current database. The manifest contains database identity, audit-chain head/count, and per-evidence custody-chain heads/counts, but no note bodies or evidence contents. Verification confirms that the saved checkpoint remains a valid prefix of the current chains and permits later appends. A checkpoint left beside the database is not independent protection. Store it in separately administered immutable or write-once storage. This implementation does not digitally sign checkpoints or provide remote timestamping.
+
 For all commands and options:
 
 ```bash
@@ -171,7 +210,12 @@ The CLI accepts global `--db` and `--actor` options before the command. Equivale
 | Variable | Purpose | Default |
 |---|---|---|
 | `UNISON_DB_PATH` | SQLite database location | `~/.local/share/unison/unison.sqlite3` |
-| `UNISON_ACTOR` | Operator label stored in audit and custody records | Current operating-system account name |
+| `UNISON_ACTOR` | Legacy operator label before account bootstrap | Current operating-system account name |
+| `UNISON_USERNAME` | Authenticated local account | Prompt/explicit --username |
+| `UNISON_DB_PASSPHRASE` | SQLCipher database passphrase | Hidden terminal prompt |
+| `UNISON_AUTH_PASSWORD` | Operator account password | Hidden terminal prompt |
+| `UNISON_REQUIRE_AUTH` | Require initialized operator account | Disabled |
+| `UNISON_REQUIRE_ENCRYPTION` | Reject plaintext database files | Disabled |
 
 Copy `.env.example` as a reference when configuring a local shell. UNISON does not load `.env` files automatically. Never commit real credentials or case data.
 
@@ -182,7 +226,7 @@ UNISON_DB_PATH="./private/unison.sqlite3" UNISON_ACTOR="analyst-01" unison init
 unison --db ./private/unison.sqlite3 --actor analyst-01 case list
 ```
 
-The `--actor` setting is a label supplied by the operator. It does not authenticate the person and must not be treated as an identity control.
+The `--actor` setting is a legacy label used only before operator accounts are initialized. After bootstrap, audit actors are taken from the authenticated account. Never store credentials in committed .env files, shell history, container images, or command arguments.
 
 ## Architecture
 
@@ -213,8 +257,8 @@ SQLite database
 
 Read [SECURITY.md](SECURITY.md) before use. Key points:
 
-- The current release is a single-operator local application. It has no authentication, role-based permissions, or network service.
-- SQLite data is not encrypted by UNISON. Use full-disk encryption, operating-system access controls, and protected backups.
+- The release remains local-first and has no network service. Local account authentication and role permissions are available in 1.5.0, but are enforced at the CLI/application layer, not against direct database or host access.
+- SQLCipher encryption is optional in the compatibility profile; use encrypted mode and UNISON_REQUIRE_ENCRYPTION=1 for secured deployment.
 - The database stores absolute evidence source paths. Exports can disclose those paths and other sensitive case context.
 - Evidence hashes demonstrate whether a file matches the bytes observed during registration. They do not prove where a file came from, who acquired it, whether acquisition was lawful, or whether the acquisition process was forensically sound.
 - A person with direct database or filesystem access can bypass application controls. Append-only triggers are an integrity aid, not tamper-proof storage.
@@ -243,7 +287,7 @@ CI runs Python tests and lint checks on Python 3.11, 3.12, and 3.13, plus the C+
 
 ## Deployment
 
-This release is a local CLI application and has no server process or hosted endpoint. Run it on an access-controlled workstation or controlled development environment. Do not expose the SQLite file over a network share. No cloud service, paid dependency, or external API is required.
+UNISON 1.5.0 remains a local CLI application with no server process or hosted endpoint. Use the encrypted and authenticated Compose profile for controlled container deployment. Do not expose the SQLite file over a network share. Keep the SQLCipher passphrase, operator passwords, database, key metadata, backups, and detached anchors under separate access controls. No HTTP listener or paid service is required.
 
 ### Container deployment
 
@@ -254,22 +298,26 @@ Build and initialize:
 
 ```bash
 docker compose build
-docker compose run --rm unison init
-docker compose run --rm unison doctor
-docker compose run --rm unison report
+docker compose run --rm unison crypto init
+docker compose run --rm unison auth bootstrap --admin-username admin
+docker compose run --rm unison --username admin doctor
+docker compose run --rm unison --username admin report
 ```
 
 Run normal application commands through the same service:
 
 ```bash
-docker compose run --rm unison case list
-docker compose run --rm unison case create --number UN-2026-002 --title "Synthetic container test"
-docker compose run --rm unison backup --output /data/unison-backup.sqlite3
+docker compose run --rm unison --username admin case list
+docker compose run --rm unison --username admin case create --number UN-2026-002 --title "Synthetic container test"
+docker compose run --rm unison --username admin backup --output /data/unison-backup.sqlite3
 ```
 
 The container uses a non-root user, a read-only root filesystem, a writable data volume,
-dropped Linux capabilities, and `no-new-privileges`. It intentionally publishes no
-network port. The named volume persists across one-shot commands and container rebuilds.
+dropped Linux capabilities, and `no-new-privileges`. It requires SQLCipher and authenticated
+operator accounts. Supply UNISON_DB_PASSPHRASE and UNISON_AUTH_PASSWORD through an approved
+host secret manager or use the interactive prompts. Set UNISON_USERNAME or pass --username.
+It intentionally publishes no network port. The named volume persists across one-shot
+commands and container rebuilds.
 
 Inspect the configured volume name with `docker volume ls`. Back up the volume using
 your organization's approved Docker-volume backup process, and separately protect the
