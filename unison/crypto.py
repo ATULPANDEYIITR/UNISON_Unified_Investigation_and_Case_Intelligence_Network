@@ -85,11 +85,11 @@ def _read_key_info(database: str | os.PathLike[str]) -> dict[str, Any]:
 def _write_key_info(database: str | os.PathLike[str], info: dict[str, Any]) -> None:
     path = key_info_path(database)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    payload = json.dumps(info, sort_keys=True, indent=2) + "\\n"
+    payload = json.dumps(info, sort_keys=True, indent=2) + "\n"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags, 0o600)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\\n") as stream:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(payload)
         try:
             os.chmod(path, 0o600)
