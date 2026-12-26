@@ -241,7 +241,7 @@ class CaseStore:
                 raise ValidationError(str(exc)) from exc
         else:
             connection = sqlite3.connect(self.database, timeout=10.0, uri=self._memory)
-        connection.row_factory = sqlite3.Row
+            connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
         if not self._memory:
