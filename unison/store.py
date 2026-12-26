@@ -1414,8 +1414,13 @@ class CaseStore:
             try:
                 permissions = stat.S_IMODE(self.database_path.stat().st_mode)
                 checks["database_permissions_restricted"] = (permissions & 0o077) == 0
+                if self._encrypted:
+                    metadata_permissions = stat.S_IMODE(key_info_path(self.database_path).stat().st_mode)
+                    checks["key_metadata_permissions_restricted"] = (metadata_permissions & 0o077) == 0
             except OSError:
                 checks["database_permissions_restricted"] = False
+                if self._encrypted:
+                    checks["key_metadata_permissions_restricted"] = False
 
         database_size = (
             self.database_path.stat().st_size
