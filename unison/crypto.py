@@ -38,7 +38,7 @@ def _driver() -> Any:
 def _validate_passphrase(passphrase: str) -> bytes:
     if not isinstance(passphrase, str) or not 12 <= len(passphrase) <= 1024:
         raise EncryptionError("Database passphrase must contain between 12 and 1024 characters.")
-    if "\\x00" in passphrase:
+    if "\x00" in passphrase:
         raise EncryptionError("Database passphrase cannot contain NUL characters.")
     return passphrase.encode("utf-8")
 
