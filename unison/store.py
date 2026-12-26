@@ -22,7 +22,6 @@ from typing import Any
 from .crypto import (
     EncryptionError,
     copy_key_info,
-    create_encrypted_database,
     encrypt_database_copy,
     key_info_path,
     load_database_key,
@@ -98,7 +97,7 @@ def _password_hash(password: str) -> str:
         raise ValidationError("Password must contain 12–1024 characters and no NUL characters.")
     salt = os.urandom(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS, dklen=32)
-    return "pbkdf2_sha256$%s$%s$%s" % (PASSWORD_ITERATIONS, salt.hex(), digest.hex())
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt.hex()}${digest.hex()}"
 
 
 def _password_matches(password: str, encoded: str) -> bool:
