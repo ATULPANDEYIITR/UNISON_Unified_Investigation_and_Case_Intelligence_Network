@@ -5,7 +5,11 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 
-from unison.crypto import create_encrypted_database, encrypt_database_copy, key_info_path
+from unison.crypto import (
+    create_encrypted_database,
+    encrypt_database_copy,
+    key_info_path,
+)
 from unison.store import CaseStore, ValidationError
 
 
