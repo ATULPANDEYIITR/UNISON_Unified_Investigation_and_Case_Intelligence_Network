@@ -292,6 +292,7 @@ class CaseStoreTests(unittest.TestCase):
                     ("bad-subject-link", self.case["id"], local_source["id"],
                      foreign_subject["id"], "invalid", None, "2026-01-01T00:00:00Z"),
                 )
+            connection.rollback()
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute(
                     "INSERT INTO relationships VALUES(?,?,?,?,?,?,?)",
@@ -299,15 +300,23 @@ class CaseStoreTests(unittest.TestCase):
                      local_target["id"], "invalid", foreign_evidence["id"],
                      "2026-01-01T00:00:00Z"),
                 )
+            connection.rollback()
+        finally:
+            connection.close()
 
-            valid = self.store.link_subjects(
-                self.case["id"], local_source["id"], local_target["id"], "valid"
-            )
+        valid = self.store.link_subjects(
+            self.case["id"], local_source["id"], local_target["id"], "valid"
+        )
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
             with self.assertRaises(sqlite3.IntegrityError):
                 connection.execute(
                     "UPDATE relationships SET target_subject_id = ? WHERE id = ?",
                     (foreign_subject["id"], valid["id"]),
                 )
+            connection.rollback()
+        finally:
+            connection.close()
         finally:
             connection.close()
 
