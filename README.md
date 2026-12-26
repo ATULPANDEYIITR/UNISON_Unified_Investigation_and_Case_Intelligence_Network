@@ -56,12 +56,16 @@ unison case create \
   --priority normal
 ```
 
-List cases and inspect a case:
+List, filter, search, and page through cases:
 
 ```bash
 unison case list
+unison case list --status open --priority high --query "sample" --limit 50 --offset 0
 unison case show UN-2026-001
 ```
+
+The case search checks the case number, title, and description. Pagination is bounded to
+1–500 records per request; use `--offset` to retrieve subsequent pages.
 
 Add subjects and connect them:
 
@@ -78,7 +82,7 @@ unison subject link UN-2026-001 SOURCE_SUBJECT_ID TARGET_SUBJECT_ID \
   --relationship "associated with"
 ```
 
-Add timeline entries and notes:
+Add and read timeline entries, then append notes:
 
 ```bash
 unison event add UN-2026-001 \
@@ -87,8 +91,11 @@ unison event add UN-2026-001 \
   --occurred-at "2026-12-22T10:30:00+05:30" \
   --location "Example location"
 
+unison event list UN-2026-001 --type observation --limit 100 --offset 0
 unison note add UN-2026-001 --body "Follow-up required for the demonstration record."
 ```
+
+Timeline results are ordered by occurrence time, with stable insertion ordering for equal timestamps.
 
 Register an existing file as evidence:
 
@@ -178,7 +185,7 @@ SQLite database
 
 - `unison/cli.py` defines the command interface and JSON output.
 - `unison/store.py` owns validation, SQLite persistence, hashing, integrity checks, export, and audit writes.
-- SQLite foreign keys protect record relationships. SQL statements use bound parameters.
+- SQLite foreign keys and database triggers protect record relationships, including same-case subject and evidence constraints. SQL statements use bound parameters.
 - Custody and audit records have update/delete triggers to prevent routine mutation through SQL clients.
 - Timestamps are stored in UTC ISO 8601 form. Supplied timestamps must include a timezone.
 - `main.py` is a compatibility launcher for the Python CLI.

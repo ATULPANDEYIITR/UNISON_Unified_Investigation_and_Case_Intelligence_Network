@@ -41,6 +41,36 @@ class CLITests(unittest.TestCase):
                 self.assertEqual(main(["--db", database, "integrity"]), 0)
             self.assertIn('"ok": true', output.getvalue())
 
+    def test_cli_event_timeline_list(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / "events.sqlite3")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([
+                    "--db", database, "case", "create",
+                    "--number", "CLI-EVENT-001", "--title", "Timeline test",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "event", "add", "CLI-EVENT-001",
+                    "--type", "interview", "--description", "Interview entry",
+                    "--occurred-at", "2026-01-01T10:00:00Z",
+                ]), 0)
+                self.assertEqual(main([
+                    "--db", database, "event", "add", "CLI-EVENT-001",
+                    "--type", "observation", "--description", "Observation entry",
+                    "--occurred-at", "2026-01-02T10:00:00Z",
+                ]), 0)
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(main([
+                    "--db", database, "event", "list", "CLI-EVENT-001",
+                    "--type", "interview", "--limit", "10", "--offset", "0",
+                ]), 0)
+            import json
+            events = json.loads(output.getvalue())
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["description"], "Interview entry")
+
     def test_invalid_command_data_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             error = io.StringIO()

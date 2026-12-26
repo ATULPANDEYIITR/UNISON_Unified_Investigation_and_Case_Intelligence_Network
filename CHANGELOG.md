@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 - 2026-12-26
+
+- Added searchable, filterable, bounded pagination for the case register.
+- Added a first-class event timeline listing command with event-type filtering and stable pagination.
+- Added SQLite insert/update triggers that enforce same-case subject and evidence relationships even for direct SQL writes.
+- Corrected case exports to preserve custody append order, including backdated custody events.
+- Made multi-table case exports read from a single SQLite snapshot.
+- Added regression tests for cross-case relationship writes, timeline queries, case filtering, pagination, and custody export ordering.
+
 ## 1.2.0 - 2026-12-22
 
 - Added SHA-256 hash-linked audit and per-evidence chain-of-custody records.

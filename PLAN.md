@@ -24,6 +24,10 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Add unit, CLI, migration, and tamper-detection tests.
 - [x] Add CI for Python 3.11, 3.12, 3.13, Ruff, Python compilation, C++ build/tests, and README end-to-end smoke checks.
 - [x] Document setup, architecture, configuration, backup, security limits, and troubleshooting.
+- [x] Add searchable case-register filters with bounded pagination.
+- [x] Add event timeline retrieval with type filtering and deterministic pagination.
+- [x] Enforce same-case relationship invariants with SQLite insert/update triggers.
+- [x] Preserve custody append order in exports and read case exports from one consistent SQLite snapshot.
 - [x] Preserve the original baseline with the `backup-before-agent` branch and tag.
 - [x] Publish and verify `v1.2.0` from a commit that passed the full CI matrix.
 - [ ] Perform a separate interactive clone inside this execution container. DNS resolution for `github.com` is unavailable; GitHub Actions clean checkouts and the full README install/build/test flow passed.
@@ -36,6 +40,7 @@ Provide a local-first application for structuring investigation cases, recording
 4. **Operational interface:** completed; CLI, JSON export, SQLite backup, validation, and local file protections are implemented.
 5. **Quality gates:** completed; 21 Python tests pass on three supported Python versions, plus Ruff, compilation, C++ tests, and README smoke check.
 6. **Documentation and release:** completed; documentation published, baseline tag verified, and UNISON 1.2.0 release published.
+7. **Case register and timeline refinement:** implemented on the 1.3.0 development branch; pull-request CI validation is required before release.
 
 ## Decisions and boundaries
 

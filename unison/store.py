@@ -175,6 +175,30 @@ class CaseStore:
             CHECK(source_subject_id <> target_subject_id)
         );
         CREATE INDEX IF NOT EXISTS idx_relationships_case ON relationships(case_id);
+        CREATE TRIGGER IF NOT EXISTS relationships_same_case_insert
+        BEFORE INSERT ON relationships
+        WHEN
+            (SELECT case_id FROM subjects WHERE id = NEW.source_subject_id) IS NOT NEW.case_id
+            OR (SELECT case_id FROM subjects WHERE id = NEW.target_subject_id) IS NOT NEW.case_id
+            OR (
+                NEW.evidence_id IS NOT NULL
+                AND (SELECT case_id FROM evidence WHERE id = NEW.evidence_id) IS NOT NEW.case_id
+            )
+        BEGIN
+            SELECT RAISE(ABORT, 'relationship records must belong to the same case');
+        END;
+        CREATE TRIGGER IF NOT EXISTS relationships_same_case_update
+        BEFORE UPDATE OF case_id, source_subject_id, target_subject_id, evidence_id ON relationships
+        WHEN
+            (SELECT case_id FROM subjects WHERE id = NEW.source_subject_id) IS NOT NEW.case_id
+            OR (SELECT case_id FROM subjects WHERE id = NEW.target_subject_id) IS NOT NEW.case_id
+            OR (
+                NEW.evidence_id IS NOT NULL
+                AND (SELECT case_id FROM evidence WHERE id = NEW.evidence_id) IS NOT NEW.case_id
+            )
+        BEGIN
+            SELECT RAISE(ABORT, 'relationship records must belong to the same case');
+        END;
         CREATE TABLE IF NOT EXISTS case_events (
             id TEXT PRIMARY KEY,
             case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE RESTRICT,
@@ -439,14 +463,48 @@ class CaseStore:
             row = connection.execute("SELECT * FROM cases WHERE id = ?", (record_id,)).fetchone()
         return self._dict(row) or {}
 
-    def list_cases(self, status: str | None = None) -> list[dict[str, Any]]:
+    @staticmethod
+    def _validate_pagination(limit: int, offset: int) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValidationError("Limit must be an integer between 1 and 500.")
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 1_000_000_000:
+            raise ValidationError("Offset must be a non-negative integer.")
+
+    def list_cases(
+        self,
+        status: str | None = None,
+        *,
+        priority: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         if status is not None and status not in CASE_STATUSES:
             raise ValidationError(f"Status must be one of: {', '.join(CASE_STATUSES)}.")
+        if priority is not None and priority not in PRIORITIES:
+            raise ValidationError(f"Priority must be one of: {', '.join(PRIORITIES)}.")
+        search_term = validate_text(query, "Search query", required=True, maximum=200) if query is not None else None
+        self._validate_pagination(limit, offset)
+
+        filters: list[str] = []
+        parameters: list[Any] = []
+        if status is not None:
+            filters.append("status = ?")
+            parameters.append(status)
+        if priority is not None:
+            filters.append("priority = ?")
+            parameters.append(priority)
+        if search_term is not None:
+            filters.append("instr(lower(case_number || ' ' || title || ' ' || description), lower(?)) > 0")
+            parameters.append(search_term)
+
+        where = f" WHERE {' AND '.join(filters)}" if filters else ""
+        parameters.extend((limit, offset))
         with self._session() as connection:
-            if status:
-                rows = connection.execute("SELECT * FROM cases WHERE status = ? ORDER BY created_at DESC", (status,)).fetchall()
-            else:
-                rows = connection.execute("SELECT * FROM cases ORDER BY created_at DESC").fetchall()
+            rows = connection.execute(
+                f"SELECT * FROM cases{where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                parameters,
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def get_case(self, case_ref: str) -> dict[str, Any]:
@@ -539,6 +597,33 @@ class CaseStore:
                         entity_type="event", entity_id=record_id, details={"event_type": event_type})
             row = connection.execute("SELECT * FROM case_events WHERE id = ?", (record_id,)).fetchone()
         return dict(row)
+
+    def list_events(
+        self,
+        case_ref: str,
+        *,
+        event_type: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if event_type is not None:
+            event_type = validate_text(event_type, "Event type", required=True, maximum=120)
+        self._validate_pagination(limit, offset)
+        with self._session() as connection:
+            case = self._require_case(connection, case_ref)
+            if event_type is None:
+                rows = connection.execute(
+                    "SELECT * FROM case_events WHERE case_id = ? "
+                    "ORDER BY occurred_at ASC, rowid ASC LIMIT ? OFFSET ?",
+                    (case["id"], limit, offset),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM case_events WHERE case_id = ? AND event_type = ? "
+                    "ORDER BY occurred_at ASC, rowid ASC LIMIT ? OFFSET ?",
+                    (case["id"], event_type, limit, offset),
+                ).fetchall()
+        return [dict(row) for row in rows]
 
     def add_note(self, case_ref: str, body: str, *, author: str = "local-operator") -> dict[str, Any]:
         body = validate_text(body, "Note", required=True, maximum=10000)
@@ -753,6 +838,7 @@ class CaseStore:
 
     def export_case(self, case_ref: str) -> dict[str, Any]:
         with self._session() as connection:
+            connection.execute("BEGIN")
             case = self._require_case(connection, case_ref)
             case_id = case["id"]
             subjects = connection.execute("SELECT * FROM subjects WHERE case_id = ? ORDER BY created_at", (case_id,)).fetchall()
@@ -763,7 +849,7 @@ class CaseStore:
             evidence_data = []
             for item in evidence:
                 entry = dict(item)
-                custody = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY occurred_at, recorded_at", (item["id"],)).fetchall()
+                custody = connection.execute("SELECT * FROM custody_entries WHERE evidence_id = ? ORDER BY rowid", (item["id"],)).fetchall()
                 entry["custody"] = [dict(c) for c in custody]
                 evidence_data.append(entry)
             audit = connection.execute("SELECT * FROM audit_log WHERE case_id = ? ORDER BY rowid", (case_id,)).fetchall()

@@ -48,6 +48,16 @@
 - [x] The release workflow's explicit source-event preflight and tag-existence guard are part of the current `main` branch.
 - [x] Latest `main` commit: `52f975383a4c3cd76a33d607572845792508bd30`.
 
+## 1.3.0 development branch
+
+- [x] Added searchable case-register filters for status, priority, and text query, with bounded limit/offset pagination.
+- [x] Added event timeline listing with type filtering and deterministic occurrence-time ordering.
+- [x] Added database triggers that reject relationships whose subjects or linked evidence belong to another case.
+- [x] Corrected custody export ordering to match append-only chain order, including backdated entries.
+- [x] Made case exports read from one SQLite snapshot.
+- [x] Added regression tests for the new data-integrity and query behavior.
+- [ ] Pull-request CI and clean-environment validation pending.
+
 ## Deployment and security boundary
 
 UNISON 1.2.0 is a local-first CLI application; it has no web server or hosted endpoint and therefore no live application URL. No paid service, external API, repository visibility change, or license change was introduced.

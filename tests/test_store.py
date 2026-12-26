@@ -238,6 +238,99 @@ class CaseStoreTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             CaseStore(link)
 
+    def test_case_search_priority_and_pagination(self) -> None:
+        self.store.create_case("UN-2026-002", "Fraud review", priority="high", actor="tester")
+        self.store.create_case("UN-2026-003", "Vehicle review", priority="low", actor="tester")
+
+        matches = self.store.list_cases(priority="high", query="FRAUD")
+        self.assertEqual([item["case_number"] for item in matches], ["UN-2026-002"])
+
+        first_page = self.store.list_cases(limit=1, offset=0)
+        second_page = self.store.list_cases(limit=1, offset=1)
+        self.assertEqual(len(first_page), 1)
+        self.assertEqual(len(second_page), 1)
+        self.assertNotEqual(first_page[0]["id"], second_page[0]["id"])
+
+        with self.assertRaises(ValidationError):
+            self.store.list_cases(limit=0)
+        with self.assertRaises(ValidationError):
+            self.store.list_cases(offset=-1)
+
+    def test_event_listing_filter_and_pagination(self) -> None:
+        self.store.add_event(self.case["id"], "interview", "Second interview",
+                             occurred_at="2026-01-03T10:00:00Z")
+        self.store.add_event(self.case["id"], "observation", "An observation",
+                             occurred_at="2026-01-01T10:00:00Z")
+        self.store.add_event(self.case["id"], "interview", "First interview",
+                             occurred_at="2026-01-02T10:00:00Z")
+
+        interviews = self.store.list_events(self.case["id"], event_type="interview")
+        self.assertEqual([item["description"] for item in interviews],
+                         ["First interview", "Second interview"])
+        self.assertEqual(len(self.store.list_events(self.case["id"], limit=1, offset=1)), 1)
+
+        with self.assertRaises(ValidationError):
+            self.store.list_events(self.case["id"], limit=501)
+
+    def test_relationship_database_constraints_enforce_same_case(self) -> None:
+        local_source = self.store.add_subject(self.case["id"], "person", "Local source")
+        local_target = self.store.add_subject(self.case["id"], "asset", "Local target")
+        other_case = self.store.create_case("UN-OTHER-001", "Other case", actor="tester")
+        foreign_subject = self.store.add_subject(other_case["id"], "person", "Foreign subject")
+
+        evidence_path = self.root / "foreign-evidence.txt"
+        evidence_path.write_text("foreign evidence", encoding="utf-8")
+        foreign_evidence = self.store.add_evidence(
+            other_case["id"], "Foreign evidence", evidence_path, acquired_by="tester"
+        )
+
+        connection = sqlite3.connect(self.root / "unison.sqlite3")
+        try:
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO relationships VALUES(?,?,?,?,?,?,?)",
+                    ("bad-subject-link", self.case["id"], local_source["id"],
+                     foreign_subject["id"], "invalid", None, "2026-01-01T00:00:00Z"),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "INSERT INTO relationships VALUES(?,?,?,?,?,?,?)",
+                    ("bad-evidence-link", self.case["id"], local_source["id"],
+                     local_target["id"], "invalid", foreign_evidence["id"],
+                     "2026-01-01T00:00:00Z"),
+                )
+
+            valid = self.store.link_subjects(
+                self.case["id"], local_source["id"], local_target["id"], "valid"
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute(
+                    "UPDATE relationships SET target_subject_id = ? WHERE id = ?",
+                    (foreign_subject["id"], valid["id"]),
+                )
+        finally:
+            connection.close()
+
+    def test_export_preserves_custody_append_order(self) -> None:
+        source = self.root / "backdated-custody.txt"
+        source.write_text("custody history", encoding="utf-8")
+        evidence = self.store.add_evidence(
+            self.case["id"], "Custody history", source, acquired_by="tester"
+        )
+        later_record = self.store.add_custody_entry(
+            evidence["id"], "accessed", "tester",
+            occurred_at="2000-01-01T00:00:00Z",
+        )
+
+        exported = self.store.export_case(self.case["id"])
+        exported_entries = exported["evidence"][0]["custody"]
+        listed_entries = self.store.list_custody(evidence["id"])
+        self.assertEqual(
+            [item["id"] for item in exported_entries],
+            [item["id"] for item in listed_entries],
+        )
+        self.assertEqual(exported_entries[-1]["id"], later_record["id"])
+
     def test_unknown_case_raises(self) -> None:
         with self.assertRaises(NotFoundError):
             self.store.get_case("does-not-exist")

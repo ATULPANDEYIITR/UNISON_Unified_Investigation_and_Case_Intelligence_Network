@@ -53,8 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     create_case.add_argument("--title", required=True)
     create_case.add_argument("--description", default="")
     create_case.add_argument("--priority", choices=PRIORITIES, default="normal")
-    list_case = case_commands.add_parser("list", help="List cases.")
+    list_case = case_commands.add_parser("list", help="Search and page through cases.")
     list_case.add_argument("--status", choices=CASE_STATUSES)
+    list_case.add_argument("--priority", choices=PRIORITIES)
+    list_case.add_argument("--query", help="Search case number, title, and description.")
+    list_case.add_argument("--limit", type=int, default=100)
+    list_case.add_argument("--offset", type=int, default=0)
     show_case = case_commands.add_parser("show", help="Show a case and its linked records.")
     show_case.add_argument("case_ref")
     status_case = case_commands.add_parser("status", help="Change case status.")
@@ -77,13 +81,19 @@ def build_parser() -> argparse.ArgumentParser:
     link_subject.add_argument("--relationship", required=True)
     link_subject.add_argument("--evidence-id")
 
-    event = commands.add_parser("event", help="Add timeline events.")
-    event_add = event.add_subparsers(dest="event_command", required=True).add_parser("add")
+    event = commands.add_parser("event", help="Manage the case event timeline.")
+    event_commands = event.add_subparsers(dest="event_command", required=True)
+    event_add = event_commands.add_parser("add", help="Append a timeline event.")
     event_add.add_argument("case_ref")
     event_add.add_argument("--type", dest="event_type", required=True)
     event_add.add_argument("--description", required=True)
     event_add.add_argument("--occurred-at", help="ISO 8601 timestamp with timezone.")
     event_add.add_argument("--location", default="")
+    event_list = event_commands.add_parser("list", help="List timeline events in occurrence order.")
+    event_list.add_argument("case_ref")
+    event_list.add_argument("--type", dest="event_type")
+    event_list.add_argument("--limit", type=int, default=100)
+    event_list.add_argument("--offset", type=int, default=0)
 
     evidence = commands.add_parser("evidence", help="Register evidence and preserve custody history.")
     evidence_commands = evidence.add_subparsers(dest="evidence_command", required=True)
@@ -153,7 +163,13 @@ def run(args: argparse.Namespace) -> int:
             _emit(store.create_case(args.number, args.title, description=args.description,
                                     priority=args.priority, actor=actor))
         elif args.case_command == "list":
-            _emit(store.list_cases(args.status))
+            _emit(store.list_cases(
+                args.status,
+                priority=args.priority,
+                query=args.query,
+                limit=args.limit,
+                offset=args.offset,
+            ))
         elif args.case_command == "show":
             _emit(store.export_case(args.case_ref))
         elif args.case_command == "status":
@@ -167,8 +183,12 @@ def run(args: argparse.Namespace) -> int:
             _emit(store.link_subjects(args.case_ref, args.source_id, args.target_id, args.relationship,
                                       evidence_id=args.evidence_id, actor=actor))
     elif args.command == "event":
-        _emit(store.add_event(args.case_ref, args.event_type, args.description,
-                              occurred_at=args.occurred_at, location=args.location, actor=actor))
+        if args.event_command == "add":
+            _emit(store.add_event(args.case_ref, args.event_type, args.description,
+                                  occurred_at=args.occurred_at, location=args.location, actor=actor))
+        elif args.event_command == "list":
+            _emit(store.list_events(args.case_ref, event_type=args.event_type,
+                                    limit=args.limit, offset=args.offset))
     elif args.command == "evidence":
         if args.evidence_command == "add":
             _emit(store.add_evidence(args.case_ref, args.label, args.source,
