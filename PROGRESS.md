@@ -48,10 +48,36 @@
 - [x] The release workflow's explicit source-event preflight and tag-existence guard are part of the current `main` branch.
 - [x] Latest `main` commit: `52f975383a4c3cd76a33d607572845792508bd30`.
 
+## 1.3.0 development branch
+
+- [x] Added searchable case-register filters for status, priority, and text query, with bounded limit/offset pagination.
+- [x] Added event timeline listing with type filtering and deterministic occurrence-time ordering.
+- [x] Added database triggers that reject relationships whose subjects or linked evidence belong to another case.
+- [x] Corrected custody export ordering to match append-only chain order, including backdated entries.
+- [x] Made case exports read from one SQLite snapshot.
+- [x] Added regression tests for the new data-integrity and query behavior.
+- [ ] Pull-request CI and clean-environment validation pending.
+
+## 1.4.0 operational deployment slice
+
+- [x] Added `unison doctor` diagnostics for SQLite quick-check, schema version, foreign-key enforcement and consistency, POSIX permission checks where available, and audit/custody hash chains.
+- [x] Added workspace and per-case aggregate reports without exposing note bodies or evidence contents.
+- [x] Added a non-root OCI image and hardened Docker Compose configuration with a persistent volume, read-only root filesystem, dropped capabilities, no-new-privileges, and no published ports.
+- [x] Added Docker build and read-only runtime smoke checks to CI.
+- [ ] Latest pull-request CI validation pending.
+
+## 1.5.0 operator security and encrypted storage
+
+- [x] Added local operator accounts with administrator, investigator, analyst, auditor, and viewer roles.
+- [x] Added PBKDF2-HMAC-SHA256 password hashes with per-account salts, 600,000 iterations, five-failure/15-minute lockout, and password rotation.
+- [x] Added CLI permission checks for case, subject, timeline, evidence, audit, backup, health, anchor, and account-management commands.
+- [x] Added optional SQLCipher database encryption with scrypt-derived keys and a separate non-secret .keyinfo sidecar.
+- [x] Added encrypted backups and copy-based rekeying; conversion and rekey do not alter the original database.
+- [x] Added detached audit/custody checkpoints and validation of checkpoint prefixes against current chains.
+- [x] Required encryption and operator authentication in the hardened container profile.
+- [x] Added automated tests for account bootstrap, denied role actions, login lockout, malformed/tampered anchors, encrypted conversion, backups, and rekeying.
+- [ ] Final 1.5.0 CI run and recovery/key-restoration checks pending.
+
 ## Deployment and security boundary
 
-UNISON 1.2.0 is a local-first CLI application; it has no web server or hosted endpoint and therefore no live application URL. No paid service, external API, repository visibility change, or license change was introduced.
-
-Hash chains detect record edits, deletion, and reordering when a trusted prior chain is retained. They do not prevent a person with unrestricted database access from rewriting the full local database and recomputing the hashes. Independent tamper evidence requires external chain-head anchoring in separately controlled storage.
-
-This release remains a single-operator application. It does not provide authenticated users, role-based access control, database encryption, certified forensic acquisition, or legally validated chain of custody. It is intended for software evaluation and synthetic/non-sensitive demonstrations until those controls receive an approved design, implementation, and independent review.
+UNISON remains a local CLI with no HTTP server. Local identities and role permissions are checked by the application; they do not protect against a person who controls the database file, service account, or host. SQLCipher is optional in the compatibility profile and required in the secured container profile. Detached hash checkpoints only provide a separate trust boundary when copied to separately administered immutable storage. They are not digital signatures or remote timestamps. The application is still not a certified forensic acquisition or legally validated chain-of-custody system.

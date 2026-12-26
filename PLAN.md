@@ -24,6 +24,19 @@ Provide a local-first application for structuring investigation cases, recording
 - [x] Add unit, CLI, migration, and tamper-detection tests.
 - [x] Add CI for Python 3.11, 3.12, 3.13, Ruff, Python compilation, C++ build/tests, and README end-to-end smoke checks.
 - [x] Document setup, architecture, configuration, backup, security limits, and troubleshooting.
+- [x] Add searchable case-register filters with bounded pagination.
+- [x] Add event timeline retrieval with type filtering and deterministic pagination.
+- [x] Enforce same-case relationship invariants with SQLite insert/update triggers.
+- [x] Preserve custody append order in exports and read case exports from one consistent SQLite snapshot.
+- [x] Add operational diagnostics for SQLite consistency, schema compatibility, foreign keys, filesystem permissions where available, and hash chains.
+- [x] Add workspace and case aggregate reporting without returning note bodies or evidence contents.
+- [x] Add a non-root container deployment with read-only root filesystem, persistent data volume, and no network listener.
+- [x] Add container image build and runtime smoke tests to continuous integration.
+- [x] Add local operator accounts, PBKDF2 password verification, failed-login lockout, and application-layer role permissions.
+- [x] Add optional SQLCipher database encryption, passphrase-based key derivation, encrypted backups, and copy-based key rotation.
+- [x] Add hash-only audit/custody checkpoints and verification against current chain prefixes.
+- [x] Require authenticated operators and SQLCipher encryption in the hardened container profile.
+- [ ] Complete the 1.5.0 Python/SQLCipher/container CI matrix and inspect a clean restore/key-recovery drill before release.
 - [x] Preserve the original baseline with the `backup-before-agent` branch and tag.
 - [x] Publish and verify `v1.2.0` from a commit that passed the full CI matrix.
 - [ ] Perform a separate interactive clone inside this execution container. DNS resolution for `github.com` is unavailable; GitHub Actions clean checkouts and the full README install/build/test flow passed.
@@ -36,6 +49,9 @@ Provide a local-first application for structuring investigation cases, recording
 4. **Operational interface:** completed; CLI, JSON export, SQLite backup, validation, and local file protections are implemented.
 5. **Quality gates:** completed; 21 Python tests pass on three supported Python versions, plus Ruff, compilation, C++ tests, and README smoke check.
 6. **Documentation and release:** completed; documentation published, baseline tag verified, and UNISON 1.2.0 release published.
+7. **Case register and timeline refinement:** implemented and CI-validated on the development branch.
+8. **Operational readiness and container packaging:** implemented and CI-validated on the 1.4.0 development branch.
+9. **Operator security and encrypted storage:** implemented on the 1.5.0 development branch; final Python, SQLCipher, container, and recovery validation is required before release.
 
 ## Decisions and boundaries
 
@@ -43,5 +59,7 @@ Provide a local-first application for structuring investigation cases, recording
 - The existing C++ target remains a small native build companion. Python is the supported data-management interface.
 - Evidence files remain at their original paths. SHA-256 verification detects changes but is not a forensic acquisition process or legal certification.
 - Hash chains make local record tampering detectable when a trusted prior chain is retained. A user with unrestricted database access can rewrite the whole database and recompute hashes; independent evidence requires external anchoring.
-- The application remains single-operator and local. Authentication, authorization, encryption, hosting, and external system integrations are not claimed or included.
+- The application remains local-first. 1.5.0 adds local CLI identities and application RBAC, not a remote identity provider or network sessions. Direct database/host access can bypass CLI authorization.
+- SQLCipher encryption is optional for compatibility; secured deployments should set UNISON_REQUIRE_ENCRYPTION=1 and protect the passphrase and separate key metadata sidecar.
+- Detached audit checkpoints require separate administrative custody. The manifest is not digitally signed or remotely timestamped.
 - No paid service, external API, repository visibility change, or license change is introduced.

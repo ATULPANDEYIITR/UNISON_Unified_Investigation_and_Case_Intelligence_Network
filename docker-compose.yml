@@ -1,0 +1,25 @@
+services:
+  unison:
+    build:
+      context: .
+    image: unison-case-intelligence:1.5.0
+    environment:
+      UNISON_DB_PATH: /data/unison.sqlite3
+      UNISON_REQUIRE_AUTH: "1"
+      UNISON_REQUIRE_ENCRYPTION: "1"
+      UNISON_DB_PASSPHRASE: ${UNISON_DB_PASSPHRASE:-}
+      UNISON_AUTH_PASSWORD: ${UNISON_AUTH_PASSWORD:-}
+      UNISON_USERNAME: ${UNISON_USERNAME:-}
+    volumes:
+      - unison_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+
+volumes:
+  unison_data:

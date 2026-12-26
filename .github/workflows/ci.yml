@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: unison-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
     name: Python ${{ matrix.python-version }}
@@ -23,8 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install package
-        run: python -m pip install .
+      - name: Install package with SQLCipher support
+        run: python -m pip install ".[encrypted]"
       - name: Lint
         run: |
           python -m pip install ruff
@@ -45,6 +49,27 @@ jobs:
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  container:
+    name: Container build and runtime smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --pull --tag unison-case-intelligence:ci .
+      - name: Exercise read-only container with a persistent data volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          VOLUME="unison-ci-data-${GITHUB_RUN_ID}"
+          docker volume create "$VOLUME"
+          trap 'docker volume rm "$VOLUME" >/dev/null' EXIT
+          COMMON_ARGS=(--rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges:true --mount "source=$VOLUME,target=/data" -e UNISON_REQUIRE_AUTH=1 -e UNISON_REQUIRE_ENCRYPTION=1 -e "UNISON_DB_PASSPHRASE=CI database encryption passphrase 2026!" -e "UNISON_AUTH_PASSWORD=CI administrator password 2026!" -e UNISON_USERNAME=ci-admin)
+          docker run "${COMMON_ARGS[@]}" unison-case-intelligence:ci crypto init
+          docker run "${COMMON_ARGS[@]}" unison-case-intelligence:ci auth bootstrap --admin-username ci-admin
+          docker run "${COMMON_ARGS[@]}" unison-case-intelligence:ci doctor --quiet
+          docker run "${COMMON_ARGS[@]}" unison-case-intelligence:ci case create --number CI-SEC-001 --title "Encrypted authenticated container test"
+          docker run "${COMMON_ARGS[@]}" unison-case-intelligence:ci report
 
   readme-smoke:
     name: README quick-start smoke test
